@@ -186,13 +186,18 @@ fn make_fixed_str<const N: usize>(s: &str) -> [u8; N] {
     buf
 }
 
+// Standard AOSP Audio Effect Flags
+pub const EFFECT_FLAG_TYPE_INSERT: u32 = 0;
+pub const EFFECT_FLAG_TYPE_POST_PROC: u32 = 4;
+pub const EFFECT_FLAG_INSERT_ANY: u32 = 0;
+pub const EFFECT_FLAG_INSERT_FIRST: u32 = 8;
+
 pub fn get_easytune_descriptor() -> EffectDescriptor {
     EffectDescriptor {
         type_uuid: FX_IID_EASYTUNE,
         uuid: EASYTUNE_IMPL_UUID,
         api_version: 0x00020000,
-        // EFFECT_FLAG_TYPE_POST_PROC (0x02) | EFFECT_FLAG_INSERT_ANY (0x08)
-        flags: 0x0000000A,
+        flags: EFFECT_FLAG_TYPE_INSERT | EFFECT_FLAG_INSERT_FIRST,
         cpu_load: 3,     // ~3 MIPS
         memory_usage: 1, // ~64 KB
         name: make_fixed_str("EasyTune Galaxy A20 DSP Engine"),
@@ -268,6 +273,24 @@ pub unsafe extern "C" fn lib_get_descriptor(
     NO_ERROR
 }
 
+#[inline(always)]
+unsafe fn enable_flush_to_zero() {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let mut fpcr: u64;
+        std::arch::asm!("mrs {}, fpcr", out(reg) fpcr, options(nomem, nostack));
+        fpcr |= 1 << 24; // FZ (flush-to-zero)
+        std::arch::asm!("msr fpcr, {}", in(reg) fpcr, options(nomem, nostack));
+    }
+    #[cfg(target_arch = "arm")]
+    {
+        let mut fpscr: u32;
+        std::arch::asm!("vmrs {}, fpscr", out(reg) fpscr, options(nomem, nostack));
+        fpscr |= 1 << 24; // FZ (flush-to-zero)
+        std::arch::asm!("vmsr fpscr, {}", in(reg) fpscr, options(nomem, nostack));
+    }
+}
+
 // Effect Interface Callbacks
 pub unsafe extern "C" fn effect_process(
     self_handle: EffectHandle,
@@ -277,6 +300,8 @@ pub unsafe extern "C" fn effect_process(
     if self_handle.is_null() || in_buf.is_null() || out_buf.is_null() {
         return EINVAL;
     }
+
+    enable_flush_to_zero();
 
     let ctx = &mut *(self_handle as *mut EasyTuneEffectContext);
     let frames = (*in_buf).frame_count;
@@ -293,7 +318,10 @@ pub unsafe extern "C" fn effect_process(
     // Path 2: Check shared filesystem flag every 32 blocks (~160 ms @ 256 frames)
     ctx.block_counter = ctx.block_counter.wrapping_add(1);
     if ctx.block_counter % 32 == 0 {
-        let flag_exists = libc::access(b"/data/local/tmp/easytune.bypass\0".as_ptr() as *const _, libc::F_OK) == 0;
+        let flag_data_tmp = libc::access(b"/data/local/tmp/easytune.bypass\0".as_ptr() as *const _, libc::F_OK) == 0;
+        let flag_dev = libc::access(b"/dev/easytune.bypass\0".as_ptr() as *const _, libc::F_OK) == 0
+            || libc::access(b"/dev/easytune_bypass\0".as_ptr() as *const _, libc::F_OK) == 0;
+        let flag_exists = flag_data_tmp || flag_dev;
         if flag_exists {
             ctx.engine.set_bypass(true);
         } else if ctx.enabled {
@@ -585,13 +613,29 @@ pub unsafe extern "C" fn effect_process_reverse(
     ENOSYS
 }
 
-// Global AOSP Audio Effect Library Export Symbol
+// Global AOSP Audio Effect Library Export Symbols
+// Standard macro AUDIO_EFFECT_LIBRARY_TAG is 'A' 'E' 'L' 'T' = 0x41454C54
+pub const AUDIO_EFFECT_LIBRARY_TAG: u32 = 0x41454C54;
+
 static LIB_NAME: &[u8] = b"EasyTune Audio Effects\0";
 static LIB_IMPLEMENTOR: &[u8] = b"EasyTune\0";
 
 #[no_mangle]
 pub static mut AUDIO_EFFECT_LIBRARY_INFO_SYM: AudioEffectLibrary = AudioEffectLibrary {
-    tag: 0x6789ABCD, // Standard AOSP audio effect library tag
+    tag: AUDIO_EFFECT_LIBRARY_TAG,
+    version: 0x00020000,
+    name: LIB_NAME.as_ptr() as *const libc::c_char,
+    implementor: LIB_IMPLEMENTOR.as_ptr() as *const libc::c_char,
+    create_effect: lib_create_effect,
+    release_effect: lib_release_effect,
+    get_descriptor: lib_get_descriptor,
+};
+
+/// AOSP symbol lookup via dlsym(handle, AUDIO_EFFECT_LIBRARY_INFO_SYM_AS_STR)
+/// searches specifically for "AELI"
+#[no_mangle]
+pub static mut AELI: AudioEffectLibrary = AudioEffectLibrary {
+    tag: AUDIO_EFFECT_LIBRARY_TAG,
     version: 0x00020000,
     name: LIB_NAME.as_ptr() as *const libc::c_char,
     implementor: LIB_IMPLEMENTOR.as_ptr() as *const libc::c_char,

@@ -21,6 +21,7 @@ object EasyTuneController {
     val EASYTUNE_IMPL_UUID: UUID = UUID.fromString("f4a5c8d0-7e2b-49b1-9c6a-82d3e1b0a205")
 
     private const val BYPASS_FLAG_FILE = "/data/local/tmp/easytune.bypass"
+    private const val DEV_BYPASS_FLAG_FILE = "/dev/easytune.bypass"
 
     private var audioEffectInstance: AudioEffect? = null
 
@@ -32,7 +33,8 @@ object EasyTuneController {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val prefEnabled = prefs.getBoolean(PREF_KEY_ENABLED, true)
         val bypassFile = File(BYPASS_FLAG_FILE)
-        if (bypassFile.exists()) {
+        val devBypassFile = File(DEV_BYPASS_FLAG_FILE)
+        if (bypassFile.exists() || devBypassFile.exists()) {
             return false
         }
         return prefEnabled
@@ -41,7 +43,7 @@ object EasyTuneController {
     /**
      * Sets EasyTune enabled/disabled state using Dual-Path synchronization:
      * Path 1: AOSP AudioEffect UUID binder on audioSession = 0.
-     * Path 2: Root shell creating/removing /data/local/tmp/easytune.bypass.
+     * Path 2: Root shell creating/removing /data/local/tmp/easytune.bypass and /dev/easytune.bypass.
      */
     fun setEasyTuneEnabled(context: Context, enabled: Boolean) {
         // 1. Save state in SharedPreferences
@@ -85,21 +87,23 @@ object EasyTuneController {
         Thread {
             try {
                 val cmd = if (enabled) {
-                    "rm -f $BYPASS_FLAG_FILE 2>/dev/null; setprop persist.sys.easytune.enable 1"
+                    "rm -f $BYPASS_FLAG_FILE $DEV_BYPASS_FLAG_FILE 2>/dev/null; setprop persist.sys.easytune.enable 1"
                 } else {
-                    "touch $BYPASS_FLAG_FILE && chmod 644 $BYPASS_FLAG_FILE; setprop persist.sys.easytune.enable 0"
+                    "touch $BYPASS_FLAG_FILE $DEV_BYPASS_FLAG_FILE && chmod 666 $BYPASS_FLAG_FILE $DEV_BYPASS_FLAG_FILE; setprop persist.sys.easytune.enable 0"
                 }
                 val process = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
                 process.waitFor()
             } catch (e: Exception) {
                 // If su fails or device is not rooted at runtime, fallback to direct File I/O
                 try {
-                    val file = File(BYPASS_FLAG_FILE)
+                    val file1 = File(BYPASS_FLAG_FILE)
+                    val file2 = File(DEV_BYPASS_FLAG_FILE)
                     if (enabled) {
-                        if (file.exists()) file.delete()
+                        if (file1.exists()) file1.delete()
+                        if (file2.exists()) file2.delete()
                     } else {
-                        file.createNewFile()
-                        file.setReadable(true, false)
+                        try { file1.createNewFile(); file1.setReadable(true, false) } catch (_: Exception) {}
+                        try { file2.createNewFile(); file2.setReadable(true, false) } catch (_: Exception) {}
                     }
                 } catch (ioe: Exception) {
                     Log.w(TAG, "Root and fallback flag file sync failed: ${ioe.message}")

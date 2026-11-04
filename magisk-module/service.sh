@@ -12,7 +12,7 @@ mkdir -p /data/local/tmp
 chmod 1777 /data/local/tmp
 
 # Ensure default enabled state unless explicitly bypassed by user
-if [ ! -f /data/local/tmp/easytune.bypass ]; then
+if [ ! -f /data/local/tmp/easytune.bypass ] && [ ! -f /dev/easytune.bypass ]; then
     setprop persist.sys.easytune.enable 1
 else
     setprop persist.sys.easytune.enable 0

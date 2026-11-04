@@ -274,3 +274,30 @@ fn test_bit_exact_bypass() {
         );
     }
 }
+
+#[test]
+#[allow(static_mut_refs)]
+fn test_aosp_library_abi_and_tag() {
+    unsafe {
+        // 1. Verify standard AOSP library tag ('A' 'E' 'L' 'T' = 0x41454C54)
+        assert_eq!(
+            AUDIO_EFFECT_LIBRARY_INFO_SYM.tag, 0x41454C54,
+            "AUDIO_EFFECT_LIBRARY_INFO_SYM must carry standard AUDIO_EFFECT_LIBRARY_TAG 0x41454C54"
+        );
+        assert_eq!(
+            AELI.tag, 0x41454C54,
+            "Exported AELI symbol must carry standard AUDIO_EFFECT_LIBRARY_TAG 0x41454C54"
+        );
+
+        // 2. Query descriptor via library C callback
+        let mut desc: EffectDescriptor = std::mem::zeroed();
+        let ret = (AELI.get_descriptor)(&EASYTUNE_IMPL_UUID, &mut desc);
+        assert_eq!(ret, NO_ERROR);
+        assert_eq!(desc.uuid, EASYTUNE_IMPL_UUID);
+        assert_eq!(desc.type_uuid, FX_IID_EASYTUNE);
+
+        // 3. Flags must be valid INSERT + INSERT_FIRST
+        assert_eq!(desc.flags, EFFECT_FLAG_TYPE_INSERT | EFFECT_FLAG_INSERT_FIRST);
+    }
+}
+

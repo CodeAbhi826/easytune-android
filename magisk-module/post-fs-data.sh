@@ -37,10 +37,14 @@ patch_xml() {
         sed -i '/<effects>/a \        <effect name="easytune" library="easytune" uuid="f4a5c8d0-7e2b-49b1-9c6a-82d3e1b0a205"/>' "$DEST"
     fi
 
-    # Inject stream postprocessing hook into music stream
-    if grep -q '<stream type="music">' "$DEST"; then
-        sed -i '/<stream type="music">/a \            <apply effect="easytune"/>' "$DEST"
-    fi
+    # Inject stream postprocessing hook into music, movie, and voice_call streams
+    for st in music movie voice_call; do
+        if grep -q "<stream type=\"$st\">" "$DEST"; then
+            sed -i "/<stream type=\"$st\">/a \\            <apply effect=\"easytune\"/>" "$DEST"
+        elif grep -q "<postprocess>" "$DEST"; then
+            sed -i "/<postprocess>/a \\        <stream type=\"$st\">\\n            <apply effect=\"easytune\"/>\\n        </stream>" "$DEST"
+        fi
+    done
 
     chmod 0644 "$DEST"
     chcon u:object_r:vendor_configs_file:s0 "$DEST"
