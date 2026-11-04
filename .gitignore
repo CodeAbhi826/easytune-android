@@ -1,0 +1,21 @@
+# Rust
+target/
+**/target/
+
+# Gradle / Android
+.gradle/
+build/
+**/build/
+*.apk
+*.aab
+*.ap_
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# Distribution artifacts
+dist/
+bin/
+*.zip
+*.so

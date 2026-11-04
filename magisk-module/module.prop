@@ -1,0 +1,6 @@
+id=easytune_a20
+name=EasyTune Zero-Latency Speaker Engine (Galaxy A20)
+version=v1.0.0
+versionCode=100
+author=EasyTune
+description=Pre-tuned zero-latency EN-NLHG bass, anti-glare PEQ, lecture clarity & binaural XTC for Samsung Galaxy A20
