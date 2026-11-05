@@ -88,7 +88,7 @@ class MainActivity : Activity() {
 
         // Device Target Badge
         deviceBadge = TextView(this).apply {
-            text = "GALAXY A20 DUAL-SPEAKER MOD"
+            text = "DEVICE SPEAKER"
             setTextColor(Color.parseColor("#64748B"))
             textSize = 11f
             typeface = android.graphics.Typeface.create("sans-serif-bold", android.graphics.Typeface.NORMAL)

@@ -1,14 +1,13 @@
 SKIPUNZIP=0
 
 ui_print "***************************************************"
-ui_print "   EasyTune Zero-Latency Speaker Engine (A20)      "
-ui_print "        Samsung Galaxy A20 Dual-Speaker Mod        "
+ui_print "       EasyTune Native Speaker Audio Engine        "
 ui_print "***************************************************"
 
 # Verify device architecture
 if [ "$ARCH" != "arm64" ] && [ "$ARCH" != "arm" ]; then
     ui_print "! Unsupported architecture: $ARCH"
-    abort "! Only Galaxy A20 (Exynos 7884 / ARMv8 / ARMv7) supported."
+    abort "! Only ARM / ARM64 architectures are supported."
 fi
 
 ui_print "- Installing dual-ABI soundfx native DSP engines..."

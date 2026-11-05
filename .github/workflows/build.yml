@@ -1,4 +1,4 @@
-name: Build EasyTune (Galaxy A20)
+name: Build EasyTune (Android)
 
 on:
   push:
@@ -67,7 +67,7 @@ jobs:
           chmod +x magisk-module/customize.sh magisk-module/post-fs-data.sh magisk-module/service.sh
           
           cd magisk-module
-          zip -r9 ../build_output/EasyTune-GalaxyA20-Magisk.zip . -x "*.git*"
+          zip -r9 ../build_output/EasyTune-Magisk.zip . -x "*.git*"
           cd ..
 
       - name: Build Android App (APK)
@@ -90,6 +90,6 @@ jobs:
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: EasyTune-GalaxyA20-Release
+          name: EasyTune-Release
           path: build_output/*
           retention-days: 14

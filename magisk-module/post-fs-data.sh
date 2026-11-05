@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# EasyTune Galaxy A20 post-fs-data initialization script
+# EasyTune post-fs-data initialization script
 # Dynamically patches audio_effects.xml and audio_effects_sec.xml
 
 MODDIR=${0%/*}

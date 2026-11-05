@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# EasyTune for Samsung Galaxy A20 - Automated Cross-Compilation & Packaging Script
-# Designed for Galaxy A20 (SM-A205F / Exynos 7884) dual-speaker mod.
+# EasyTune Android - Automated Cross-Compilation & Packaging Script
+# Cross-compiles native Rust AOSP soundfx library, Magisk module & Android APK.
 # Fully avoids using system /tmp.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,7 +23,7 @@ if [ -d "${HOME}/.cargo/bin" ]; then
 fi
 
 echo "====================================================="
-echo "   EasyTune Galaxy A20 Dual-Speaker Build System     "
+echo "      EasyTune Android Audio Engine Build System     "
 echo "====================================================="
 echo "Work directory: ${ROOT_DIR}"
 echo "Output directory: ${OUTPUT_DIR}"
@@ -132,7 +132,7 @@ cp -f "${SO_ARMV7}" "${MAGISK_DIR}/system/vendor/lib/soundfx/libeasytune_effect.
 chmod +x "${MAGISK_DIR}/post-fs-data.sh" "${MAGISK_DIR}/service.sh" "${MAGISK_DIR}/customize.sh"
 
 cd "${MAGISK_DIR}"
-ZIP_NAME="EasyTune-GalaxyA20-Magisk.zip"
+ZIP_NAME="EasyTune-Magisk.zip"
 rm -f "${OUTPUT_DIR}/${ZIP_NAME}"
 zip -r9 "${OUTPUT_DIR}/${ZIP_NAME}" . -x "*.git*" -x "*.DS_Store"
 

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# EasyTune Galaxy A20 late-start service script
+# EasyTune late-start service script
 # Runs in background after boot completion
 
 # Wait until audioserver is up and running
