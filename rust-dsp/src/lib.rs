@@ -191,13 +191,15 @@ pub const EFFECT_FLAG_TYPE_INSERT: u32 = 0;
 pub const EFFECT_FLAG_TYPE_POST_PROC: u32 = 4;
 pub const EFFECT_FLAG_INSERT_ANY: u32 = 0;
 pub const EFFECT_FLAG_INSERT_FIRST: u32 = 8;
+pub const EFFECT_FLAG_HW_ACC_SIMPLE: u32 = 0x00000100;
+pub const EFFECT_FLAG_HW_ACC_TUNNEL: u32 = 0x00000200;
 
 pub fn get_easytune_descriptor() -> EffectDescriptor {
     EffectDescriptor {
         type_uuid: FX_IID_EASYTUNE,
         uuid: EASYTUNE_IMPL_UUID,
-        api_version: 0x00020000,
-        flags: EFFECT_FLAG_TYPE_INSERT | EFFECT_FLAG_INSERT_FIRST,
+        api_version: 0x00020000, // EFFECT_CONTROL_API_VERSION = 2.0
+        flags: EFFECT_FLAG_TYPE_POST_PROC | EFFECT_FLAG_INSERT_FIRST | EFFECT_FLAG_HW_ACC_TUNNEL,
         cpu_load: 3,     // ~3 MIPS
         memory_usage: 1, // ~64 KB
         name: make_fixed_str("EasyTune Galaxy A20 DSP Engine"),
@@ -212,13 +214,16 @@ pub unsafe extern "C" fn lib_create_effect(
     _io_id: i32,
     p_handle: *mut EffectHandle,
 ) -> i32 {
-    if uuid.is_null() || p_handle.is_null() {
+    if p_handle.is_null() {
         return EINVAL;
     }
 
-    let u = *uuid;
-    if u != EASYTUNE_IMPL_UUID && u != FX_IID_EASYTUNE {
-        return EINVAL;
+    if !uuid.is_null() {
+        let u = *uuid;
+        let is_null_uuid = u.time_low == 0 && u.time_mid == 0 && u.time_hi_and_version == 0 && u.clock_seq == 0 && u.node == [0; 6];
+        if !is_null_uuid && u != EASYTUNE_IMPL_UUID && u != FX_IID_EASYTUNE {
+            return EINVAL;
+        }
     }
 
     let dummy_cfg = BufferConfig {
@@ -262,12 +267,15 @@ pub unsafe extern "C" fn lib_get_descriptor(
     uuid: *const EffectUuid,
     descriptor: *mut EffectDescriptor,
 ) -> i32 {
-    if uuid.is_null() || descriptor.is_null() {
+    if descriptor.is_null() {
         return EINVAL;
     }
-    let u = *uuid;
-    if u != EASYTUNE_IMPL_UUID && u != FX_IID_EASYTUNE {
-        return EINVAL;
+    if !uuid.is_null() {
+        let u = *uuid;
+        let is_null_uuid = u.time_low == 0 && u.time_mid == 0 && u.time_hi_and_version == 0 && u.clock_seq == 0 && u.node == [0; 6];
+        if !is_null_uuid && u != EASYTUNE_IMPL_UUID && u != FX_IID_EASYTUNE {
+            return EINVAL;
+        }
     }
     *descriptor = get_easytune_descriptor();
     NO_ERROR
@@ -318,9 +326,25 @@ pub unsafe extern "C" fn effect_process(
     // Path 2: Check shared filesystem flag every 32 blocks (~160 ms @ 256 frames)
     ctx.block_counter = ctx.block_counter.wrapping_add(1);
     if ctx.block_counter % 32 == 0 {
-        let flag_data_tmp = libc::access(b"/data/local/tmp/easytune.bypass\0".as_ptr() as *const _, libc::F_OK) == 0;
-        let flag_dev = libc::access(b"/dev/easytune.bypass\0".as_ptr() as *const _, libc::F_OK) == 0
-            || libc::access(b"/dev/easytune_bypass\0".as_ptr() as *const _, libc::F_OK) == 0;
+        unsafe fn is_file_bypass_active(path: *const libc::c_char) -> bool {
+            let fd = libc::open(path, libc::O_RDONLY);
+            if fd < 0 {
+                return false;
+            }
+            let mut byte: u8 = 0;
+            let n = libc::read(fd, &mut byte as *mut u8 as *mut libc::c_void, 1);
+            libc::close(fd);
+            if n <= 0 {
+                return true; // Empty file existence defaults to bypass
+            }
+            byte != b'0' // '0' means active (not bypassed); '1' or others mean bypass
+        }
+
+        let flag_data_tmp = unsafe { is_file_bypass_active(b"/data/local/tmp/easytune.bypass\0".as_ptr() as *const _) };
+        let flag_dev = unsafe {
+            is_file_bypass_active(b"/dev/easytune.bypass\0".as_ptr() as *const _)
+                || is_file_bypass_active(b"/dev/easytune_bypass\0".as_ptr() as *const _)
+        };
         let flag_exists = flag_data_tmp || flag_dev;
         if flag_exists {
             ctx.engine.set_bypass(true);
@@ -623,7 +647,7 @@ static LIB_IMPLEMENTOR: &[u8] = b"EasyTune\0";
 #[no_mangle]
 pub static mut AUDIO_EFFECT_LIBRARY_INFO_SYM: AudioEffectLibrary = AudioEffectLibrary {
     tag: AUDIO_EFFECT_LIBRARY_TAG,
-    version: 0x00020000,
+    version: 0x00030000,
     name: LIB_NAME.as_ptr() as *const libc::c_char,
     implementor: LIB_IMPLEMENTOR.as_ptr() as *const libc::c_char,
     create_effect: lib_create_effect,
@@ -636,7 +660,7 @@ pub static mut AUDIO_EFFECT_LIBRARY_INFO_SYM: AudioEffectLibrary = AudioEffectLi
 #[no_mangle]
 pub static mut AELI: AudioEffectLibrary = AudioEffectLibrary {
     tag: AUDIO_EFFECT_LIBRARY_TAG,
-    version: 0x00020000,
+    version: 0x00030000,
     name: LIB_NAME.as_ptr() as *const libc::c_char,
     implementor: LIB_IMPLEMENTOR.as_ptr() as *const libc::c_char,
     create_effect: lib_create_effect,

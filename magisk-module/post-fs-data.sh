@@ -50,18 +50,13 @@ patch_xml() {
     chcon u:object_r:vendor_configs_file:s0 "$DEST"
 }
 
-# 1. Patch Samsung One UI SEC audio effects configuration
+# On Samsung devices, audio_effects_sec.xml takes precedence. Never patch multiple XML files simultaneously
+# to avoid duplicate UUID registration causing EffectsFactory to place easytune into Skipped effects.
 if [ -f /vendor/etc/audio_effects_sec.xml ]; then
     patch_xml /vendor/etc/audio_effects_sec.xml $MODDIR/system/vendor/etc/audio_effects_sec.xml
-fi
-
-# 2. Patch standard AOSP vendor audio effects configuration
-if [ -f /vendor/etc/audio_effects.xml ]; then
+elif [ -f /vendor/etc/audio_effects.xml ]; then
     patch_xml /vendor/etc/audio_effects.xml $MODDIR/system/vendor/etc/audio_effects.xml
-fi
-
-# 3. Patch system fallback audio effects if present
-if [ -f /system/etc/audio_effects.xml ]; then
+elif [ -f /system/etc/audio_effects.xml ]; then
     mkdir -p $MODDIR/system/etc
     patch_xml /system/etc/audio_effects.xml $MODDIR/system/etc/audio_effects.xml
 fi

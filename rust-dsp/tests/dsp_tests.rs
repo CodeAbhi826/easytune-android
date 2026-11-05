@@ -279,14 +279,22 @@ fn test_bit_exact_bypass() {
 #[allow(static_mut_refs)]
 fn test_aosp_library_abi_and_tag() {
     unsafe {
-        // 1. Verify standard AOSP library tag ('A' 'E' 'L' 'T' = 0x41454C54)
+        // 1. Verify standard AOSP library tag ('A' 'E' 'L' 'T' = 0x41454C54) and version 3.0 (0x00030000)
         assert_eq!(
             AUDIO_EFFECT_LIBRARY_INFO_SYM.tag, 0x41454C54,
             "AUDIO_EFFECT_LIBRARY_INFO_SYM must carry standard AUDIO_EFFECT_LIBRARY_TAG 0x41454C54"
         );
         assert_eq!(
+            AUDIO_EFFECT_LIBRARY_INFO_SYM.version, 0x00030000,
+            "AUDIO_EFFECT_LIBRARY_INFO_SYM must carry EFFECT_LIBRARY_API_VERSION 3.0 (0x00030000)"
+        );
+        assert_eq!(
             AELI.tag, 0x41454C54,
             "Exported AELI symbol must carry standard AUDIO_EFFECT_LIBRARY_TAG 0x41454C54"
+        );
+        assert_eq!(
+            AELI.version, 0x00030000,
+            "Exported AELI symbol must carry EFFECT_LIBRARY_API_VERSION 3.0 (0x00030000)"
         );
 
         // 2. Query descriptor via library C callback
@@ -296,8 +304,8 @@ fn test_aosp_library_abi_and_tag() {
         assert_eq!(desc.uuid, EASYTUNE_IMPL_UUID);
         assert_eq!(desc.type_uuid, FX_IID_EASYTUNE);
 
-        // 3. Flags must be valid INSERT + INSERT_FIRST
-        assert_eq!(desc.flags, EFFECT_FLAG_TYPE_INSERT | EFFECT_FLAG_INSERT_FIRST);
+        // 3. Flags must be valid POST_PROC + INSERT_FIRST + HW_ACC_TUNNEL
+        assert_eq!(desc.flags, EFFECT_FLAG_TYPE_POST_PROC | EFFECT_FLAG_INSERT_FIRST | EFFECT_FLAG_HW_ACC_TUNNEL);
     }
 }
 
