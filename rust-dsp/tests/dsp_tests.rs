@@ -225,6 +225,9 @@ fn test_200_harmonic_bass_purity_and_sub_130hz_excursion_protection_cases() {
 /// 4. 200 AOSP C ABI Formats, Deep Buffers, and Multi-Instance Toggle Cases
 #[test]
 fn test_200_aosp_c_abi_formats_deep_buffers_and_multi_instance_toggle_cases() {
+    // Isolate in-memory test from live device persist.sys.easytune.enable property
+    IGNORE_SYSTEM_PROPERTIES.store(true, Ordering::Relaxed);
+
     let formats = [
         AUDIO_FORMAT_PCM_FLOAT,
         AUDIO_FORMAT_PCM_16_BIT,
@@ -398,6 +401,7 @@ fn test_200_aosp_c_abi_formats_deep_buffers_and_multi_instance_toggle_cases() {
             assert_eq!(rel_ret, NO_ERROR);
         }
     }
+    IGNORE_SYSTEM_PROPERTIES.store(false, Ordering::Relaxed);
 }
 
 /// 5. 250 Anti-Crackle Continuity and Speech Intelligibility Cases

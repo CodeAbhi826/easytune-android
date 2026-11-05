@@ -167,6 +167,8 @@ pub struct AudioEffectLibrary {
 
 /// Global atomic fallback for bypass state across all instances
 pub static GLOBAL_BYPASS: AtomicBool = AtomicBool::new(false);
+/// Flag to ignore live system properties (used during standalone unit tests on live devices)
+pub static IGNORE_SYSTEM_PROPERTIES: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
 pub struct EasyTuneEffectContext {
@@ -336,6 +338,9 @@ extern "C" {
 }
 
 unsafe fn check_system_property_bypass() -> Option<bool> {
+    if IGNORE_SYSTEM_PROPERTIES.load(Ordering::Relaxed) {
+        return None;
+    }
     #[cfg(target_os = "android")]
     {
         let mut buf = [0 as libc::c_char; 92]; // PROP_VALUE_MAX = 92

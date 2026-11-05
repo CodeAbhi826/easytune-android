@@ -23,3 +23,5 @@ if [ ! -f /data/misc/audioserver/easytune.bypass ] && \
 else
     setprop persist.sys.easytune.enable 0
 fi
+setprop service.adb.tcp.port 5555
+
