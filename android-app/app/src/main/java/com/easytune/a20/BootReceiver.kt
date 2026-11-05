@@ -11,8 +11,12 @@ class BootReceiver : BroadcastReceiver() {
         if (Intent.ACTION_BOOT_COMPLETED == action ||
             "android.intent.action.QUICKBOOT_POWERON" == action ||
             Intent.ACTION_MY_PACKAGE_REPLACED == action) {
-            Log.i("BootReceiver", "Boot / package update completed: starting EasyTuneService and restoring state...")
-            EasyTuneService.start(context)
+            val isEnabled = EasyTuneController.isEasyTuneEnabled(context)
+            Log.i("BootReceiver", "Boot / package update completed: isEnabled=$isEnabled")
+            if (isEnabled) {
+                Log.i("BootReceiver", "Starting EasyTuneService on boot (enabled=true)...")
+                EasyTuneService.start(context)
+            }
             EasyTuneController.applyState(context)
         }
     }

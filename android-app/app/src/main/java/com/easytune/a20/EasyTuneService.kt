@@ -12,8 +12,13 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.audiofx.AudioEffect
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
+import java.lang.reflect.Constructor
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -22,17 +27,28 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * 24/7 Persistent Background Audio Service for EasyTune.
  *
- * Implements the architecture of Viper4Android / JamesDSP:
- * 1. Runs as a persistent foreground service with low-priority notification.
+ * Implements the proven daemon architecture of Viper4Android / JamesDSP:
+ * 1. Runs as a persistent foreground service with a minimal low-priority notification.
  * 2. Maintains the permanent global AudioEffect instance on session 0 in memory.
  * 3. Listens to media player audio sessions (OPEN_AUDIO_EFFECT_CONTROL_SESSION and
  *    CLOSE_AUDIO_EFFECT_CONTROL_SESSION) and attaches per-session AudioEffect instances.
- * 4. Synchronizes enabled state across session 0 and all active media sessions.
+ * 4. Automatically monitors persist.sys.easytune.enable and syncs enabled/bypass state
+ *    across session 0 and all active session effects.
+ * 5. Automatically detects audioserver death/restarts and seamlessly re-binds effect instances.
  */
 class EasyTuneService : Service() {
 
     private var globalEffect: AudioEffect? = null
     private val sessionEffects = ConcurrentHashMap<Int, AudioEffect>()
+    private val pendingRetries = ConcurrentHashMap<Int, Runnable>()
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastKnownEnabled: Boolean? = null
+
+    // Reflection cache for AudioEffect constructor and setParameter
+    private var audioEffectConstructor: Constructor<AudioEffect>? = null
+    private var setParameterByteMethod: Method? = null
+    private var setParameterIntMethod: Method? = null
 
     private val sessionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -41,12 +57,8 @@ class EasyTuneService : Service() {
             val sessionId = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, AudioEffect.ERROR_BAD_VALUE)
             val packageName = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME) ?: "unknown"
             when (action) {
-                AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION -> {
-                    onSessionOpen(sessionId, packageName)
-                }
-                AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION -> {
-                    onSessionClose(sessionId, packageName)
-                }
+                AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION -> onSessionOpen(sessionId, packageName)
+                AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION -> onSessionClose(sessionId, packageName)
             }
         }
     }
@@ -58,6 +70,31 @@ class EasyTuneService : Service() {
                 EasyTuneController.isEasyTuneEnabled(this@EasyTuneService)
             ) ?: EasyTuneController.isEasyTuneEnabled(this@EasyTuneService)
             updateEffectsEnabled(enabled)
+        }
+    }
+
+    // Periodic state monitor: detects external persist.sys.easytune.enable toggles or audioserver restarts
+    private val statePollRunnable = object : Runnable {
+        override fun run() {
+            try {
+                val currentEnabled = EasyTuneController.isEasyTuneEnabled(this@EasyTuneService)
+                if (lastKnownEnabled != currentEnabled) {
+                    Log.i(TAG, "External state toggle detected: enabled=$currentEnabled")
+                    updateEffectsEnabled(currentEnabled)
+                    // Broadcast to update UI and Quick Settings tile
+                    val intent = Intent(EasyTuneController.ACTION_STATE_CHANGED).apply {
+                        putExtra(EasyTuneController.EXTRA_ENABLED, currentEnabled)
+                        setPackage(packageName)
+                    }
+                    sendBroadcast(intent)
+                } else if (!isEffectAlive(globalEffect)) {
+                    Log.w(TAG, "Global AudioEffect(0) missing or dead, re-initializing...")
+                    initGlobalEffect(currentEnabled)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "State poll error: ${t.message}")
+            }
+            mainHandler.postDelayed(this, POLL_INTERVAL_MS)
         }
     }
 
@@ -81,7 +118,7 @@ class EasyTuneService : Service() {
             registerReceiver(sessionReceiver, sessionFilter)
         }
 
-        // Register state receiver for internal state updates
+        // Register state receiver for app-internal state updates
         val stateFilter = IntentFilter(EasyTuneController.ACTION_STATE_CHANGED)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(stateReceiver, stateFilter, Context.RECEIVER_NOT_EXPORTED)
@@ -91,6 +128,10 @@ class EasyTuneService : Service() {
 
         // Initialize global effect on session 0
         initGlobalEffect(isEnabled)
+        lastKnownEnabled = isEnabled
+
+        // Start periodic monitor for persist.sys.easytune.enable and audioserver health
+        mainHandler.postDelayed(statePollRunnable, POLL_INTERVAL_MS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -115,7 +156,7 @@ class EasyTuneService : Service() {
                 onSessionClose(sessionId, packageName)
             }
             else -> {
-                if (globalEffect == null) {
+                if (!isEffectAlive(globalEffect)) {
                     initGlobalEffect(isEnabled)
                 } else {
                     updateEffectsEnabled(isEnabled)
@@ -130,6 +171,14 @@ class EasyTuneService : Service() {
 
     override fun onDestroy() {
         Log.i(TAG, "Destroying EasyTuneService...")
+        mainHandler.removeCallbacks(statePollRunnable)
+
+        // Cancel all pending retries
+        for (runnable in pendingRetries.values) {
+            mainHandler.removeCallbacks(runnable)
+        }
+        pendingRetries.clear()
+
         try {
             unregisterReceiver(sessionReceiver)
         } catch (_: Exception) {}
@@ -217,9 +266,11 @@ class EasyTuneService : Service() {
         return builder.build()
     }
 
+    @Synchronized
     private fun initGlobalEffect(enabled: Boolean = EasyTuneController.isEasyTuneEnabled(this)) {
         try {
-            if (globalEffect == null) {
+            if (globalEffect == null || !isEffectAlive(globalEffect)) {
+                try { globalEffect?.release() } catch (_: Throwable) {}
                 globalEffect = createAudioEffect(0)
             }
             globalEffect?.let { fx ->
@@ -228,16 +279,19 @@ class EasyTuneService : Service() {
                 Log.i(TAG, "Global AudioEffect(0) active (Effect ID: ${fx.id}, enabled=$enabled)")
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed to initialize global AudioEffect(0): ${t.message}", t)
+            val cause = if (t is InvocationTargetException) (t.targetException ?: t) else t
+            Log.e(TAG, "Failed to initialize global AudioEffect(0): ${cause.javaClass.simpleName}: ${cause.message}", cause)
+            try { globalEffect?.release() } catch (_: Throwable) {}
+            globalEffect = null
         }
     }
 
-    fun onSessionOpen(sessionId: Int, packageName: String?) {
+    fun onSessionOpen(sessionId: Int, packageName: String?, retryCount: Int = 0) {
         if (sessionId <= 0 || sessionId == AudioEffect.ERROR_BAD_VALUE) {
             return
         }
         if (sessionEffects.containsKey(sessionId)) {
-            Log.d(TAG, "Session $sessionId already tracked")
+            Log.d(TAG, "Session $sessionId already hooked")
             return
         }
 
@@ -248,11 +302,24 @@ class EasyTuneService : Service() {
                 effect.enabled = enabled
                 setBypassParameter(effect, enabled)
                 sessionEffects[sessionId] = effect
+                pendingRetries.remove(sessionId)?.let { mainHandler.removeCallbacks(it) }
                 Log.i(TAG, "Hooked audio session $sessionId for $packageName (Effect ID: ${effect.id}, enabled=$enabled)")
             } catch (t: Throwable) {
                 Log.e(TAG, "Error configuring effect on session $sessionId: ${t.message}")
                 try { effect.release() } catch (_: Throwable) {}
             }
+        } else if (retryCount < MAX_SESSION_RETRIES) {
+            // Media player may have broadcast OPEN_SESSION before AudioFlinger finalized track creation.
+            // Schedule an asynchronous retry.
+            val nextRetry = retryCount + 1
+            val delayMs = nextRetry * 150L
+            Log.d(TAG, "Session $sessionId not ready yet in AudioFlinger, retrying in ${delayMs}ms (attempt $nextRetry/$MAX_SESSION_RETRIES)...")
+            val retryRunnable = Runnable {
+                pendingRetries.remove(sessionId)
+                onSessionOpen(sessionId, packageName, nextRetry)
+            }
+            pendingRetries[sessionId] = retryRunnable
+            mainHandler.postDelayed(retryRunnable, delayMs)
         }
     }
 
@@ -260,6 +327,7 @@ class EasyTuneService : Service() {
         if (sessionId <= 0 || sessionId == AudioEffect.ERROR_BAD_VALUE) {
             return
         }
+        pendingRetries.remove(sessionId)?.let { mainHandler.removeCallbacks(it) }
         sessionEffects.remove(sessionId)?.let { effect ->
             try {
                 effect.enabled = false
@@ -272,8 +340,10 @@ class EasyTuneService : Service() {
     }
 
     fun updateEffectsEnabled(enabled: Boolean) {
+        lastKnownEnabled = enabled
+
         // 1. Sync global effect
-        if (globalEffect == null) {
+        if (globalEffect == null || !isEffectAlive(globalEffect)) {
             initGlobalEffect(enabled)
         } else {
             globalEffect?.let { fx ->
@@ -281,7 +351,10 @@ class EasyTuneService : Service() {
                     fx.enabled = enabled
                     setBypassParameter(fx, enabled)
                 } catch (t: Throwable) {
-                    Log.w(TAG, "Error updating global effect enabled state: ${t.message}")
+                    Log.w(TAG, "Global effect dead or stale on sync, re-initializing: ${t.message}")
+                    try { fx.release() } catch (_: Throwable) {}
+                    globalEffect = null
+                    initGlobalEffect(enabled)
                 }
             }
         }
@@ -309,37 +382,76 @@ class EasyTuneService : Service() {
         Log.i(TAG, "Synced enabled=$enabled across global effect (id=${globalEffect?.id}) and ${sessionEffects.size} active sessions")
     }
 
+    private fun isEffectAlive(effect: AudioEffect?): Boolean {
+        if (effect == null) return false
+        return try {
+            effect.hasControl()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun createAudioEffect(sessionId: Int): AudioEffect? {
         return try {
-            val constructor = AudioEffect::class.java.getDeclaredConstructor(
-                UUID::class.java,
-                UUID::class.java,
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType
-            )
-            constructor.isAccessible = true
-            constructor.newInstance(
+            if (audioEffectConstructor == null) {
+                val constructor = AudioEffect::class.java.getDeclaredConstructor(
+                    UUID::class.java,
+                    UUID::class.java,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                )
+                constructor.isAccessible = true
+                audioEffectConstructor = constructor
+            }
+            audioEffectConstructor?.newInstance(
                 EasyTuneController.EASYTUNE_TYPE_UUID,
                 EasyTuneController.EASYTUNE_IMPL_UUID,
                 0,
                 sessionId
-            ) as AudioEffect
+            )
         } catch (t: Throwable) {
-            Log.e(TAG, "AudioEffect instantiation failed on session $sessionId: ${t.message}")
+            val cause = if (t is InvocationTargetException) (t.targetException ?: t) else t
+            Log.e(TAG, "AudioEffect instantiation failed on session $sessionId: ${cause.javaClass.simpleName}: ${cause.message}")
             null
         }
     }
 
     private fun setBypassParameter(effect: AudioEffect?, enabled: Boolean) {
         if (effect == null) return
+        val bypassVal = if (enabled) 1 else 0
+
+        // Attempt 1: setParameter(int, int) via getDeclaredMethod
         try {
+            if (setParameterIntMethod == null) {
+                val m = AudioEffect::class.java.getDeclaredMethod(
+                    "setParameter",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                )
+                m.isAccessible = true
+                setParameterIntMethod = m
+            }
+            setParameterIntMethod?.invoke(effect, EasyTuneController.EASYTUNE_PARAM_BYPASS, bypassVal)
+            return
+        } catch (_: Throwable) {}
+
+        // Attempt 2: setParameter(byte[], byte[]) via getDeclaredMethod
+        try {
+            if (setParameterByteMethod == null) {
+                val m = AudioEffect::class.java.getDeclaredMethod(
+                    "setParameter",
+                    ByteArray::class.java,
+                    ByteArray::class.java
+                )
+                m.isAccessible = true
+                setParameterByteMethod = m
+            }
             val paramBytes = ByteBuffer.allocate(4).order(ByteOrder.nativeOrder()).putInt(EasyTuneController.EASYTUNE_PARAM_BYPASS).array()
-            val valueBytes = ByteBuffer.allocate(4).order(ByteOrder.nativeOrder()).putInt(if (enabled) 1 else 0).array()
-            val method = AudioEffect::class.java.getMethod("setParameter", ByteArray::class.java, ByteArray::class.java)
-            method.invoke(effect, paramBytes, valueBytes)
-        } catch (e: Throwable) {
-            // Not fatal; fx.enabled toggles the effect directly via audioserver
-            Log.d(TAG, "setParameter note: ${e.message}")
+            val valueBytes = ByteBuffer.allocate(4).order(ByteOrder.nativeOrder()).putInt(bypassVal).array()
+            setParameterByteMethod?.invoke(effect, paramBytes, valueBytes)
+        } catch (_: Throwable) {
+            // Non-fatal: fx.enabled already dispatches EFFECT_CMD_ENABLE/DISABLE directly to native DSP
         }
     }
 
@@ -349,6 +461,8 @@ class EasyTuneService : Service() {
         const val CHANNEL_ID = "easytune_service"
         const val ACTION_START_SERVICE = "com.easytune.a20.action.START_SERVICE"
         const val ACTION_SYNC_STATE = "com.easytune.a20.action.SYNC_STATE"
+        private const val POLL_INTERVAL_MS = 1500L
+        private const val MAX_SESSION_RETRIES = 3
 
         @Volatile
         var instance: EasyTuneService? = null

@@ -27,12 +27,10 @@ object EasyTuneController {
 
     /**
      * Checks if EasyTune DSP is currently enabled.
-     * Combines saved preferences, system property, and presence of bypass flag files.
+     * Combines saved preferences, system property persist.sys.easytune.enable,
+     * and presence of bypass flag files.
      */
     fun isEasyTuneEnabled(context: Context): Boolean {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val prefEnabled = prefs.getBoolean(PREF_KEY_ENABLED, true)
-
         val audioserverBypass = File(AUDIOSERVER_BYPASS_FILE)
         val vendorBypass = File(VENDOR_AUDIO_BYPASS_FILE)
         val bypassFile = File(BYPASS_FLAG_FILE)
@@ -40,7 +38,29 @@ object EasyTuneController {
         if (audioserverBypass.exists() || vendorBypass.exists() || bypassFile.exists() || devBypassFile.exists()) {
             return false
         }
-        return prefEnabled
+
+        val prop = getSystemProperty("persist.sys.easytune.enable", "")
+        if (prop == "0") {
+            return false
+        } else if (prop == "1") {
+            return true
+        }
+
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(PREF_KEY_ENABLED, true)
+    }
+
+    /**
+     * Reads an Android system property via reflection on android.os.SystemProperties.
+     */
+    fun getSystemProperty(key: String, def: String = ""): String {
+        return try {
+            val clazz = Class.forName("android.os.SystemProperties")
+            val getMethod = clazz.getMethod("get", String::class.java, String::class.java)
+            getMethod.invoke(null, key, def) as String
+        } catch (_: Throwable) {
+            def
+        }
     }
 
     /**

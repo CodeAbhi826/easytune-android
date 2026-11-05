@@ -11,7 +11,7 @@ android {
         applicationId = "com.easytune.a20"
         minSdk = 26
         targetSdk = 34
-        versionCode = 101
+        versionCode = 102
         versionName = "1.0.0"
     }
 

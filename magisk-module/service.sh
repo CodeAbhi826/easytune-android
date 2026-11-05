@@ -25,6 +25,11 @@ else
 fi
 setprop service.adb.tcp.port 5555
 
+# Relax hidden API restrictions for companion app reflection
+settings put global hidden_api_policy 1 2>/dev/null || true
+settings put global hidden_api_policy_p_apps 1 2>/dev/null || true
+settings put global hidden_api_policy_pre_p_apps 1 2>/dev/null || true
+
 # Fallback: ensure Earphone Volume is initialized to 9 for top earpiece speaker playback
 if command -v tinymix >/dev/null 2>&1; then
     tinymix "Earphone Volume" 9 2>/dev/null || true
