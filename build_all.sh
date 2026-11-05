@@ -16,6 +16,7 @@ mkdir -p "${TMP_DIR}"
 export TMPDIR="${TMP_DIR}"
 export TEMP="${TMP_DIR}"
 export TMP="${TMP_DIR}"
+export CARGO_TARGET_DIR="${TMP_DIR}/target"
 
 # Include user cargo binaries in PATH
 if [ -d "${HOME}/.cargo/bin" ]; then
@@ -110,8 +111,14 @@ export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="${LLVM_BIN}/armv7a-linux-and
 cargo build --target armv7-linux-androideabi --release
 
 # Verify both output libraries exist
-SO_ARM64="${ROOT_DIR}/rust-dsp/target/aarch64-linux-android/release/libeasytune_effect.so"
-SO_ARMV7="${ROOT_DIR}/rust-dsp/target/armv7-linux-androideabi/release/libeasytune_effect.so"
+SO_ARM64="${CARGO_TARGET_DIR}/aarch64-linux-android/release/libeasytune_effect.so"
+if [ ! -f "${SO_ARM64}" ]; then
+    SO_ARM64="${ROOT_DIR}/rust-dsp/target/aarch64-linux-android/release/libeasytune_effect.so"
+fi
+SO_ARMV7="${CARGO_TARGET_DIR}/armv7-linux-androideabi/release/libeasytune_effect.so"
+if [ ! -f "${SO_ARMV7}" ]; then
+    SO_ARMV7="${ROOT_DIR}/rust-dsp/target/armv7-linux-androideabi/release/libeasytune_effect.so"
+fi
 if [ ! -f "${SO_ARM64}" ] || [ ! -f "${SO_ARMV7}" ]; then
     echo "ERROR: Native libraries were not built successfully!"
     exit 1
@@ -133,10 +140,13 @@ chmod +x "${MAGISK_DIR}/post-fs-data.sh" "${MAGISK_DIR}/service.sh" "${MAGISK_DI
 
 cd "${MAGISK_DIR}"
 ZIP_NAME="EasyTune-Magisk.zip"
-rm -f "${OUTPUT_DIR}/${ZIP_NAME}"
+ZIP_NAME_V2="EasyTune-GalaxyA20-Magisk.zip"
+rm -f "${OUTPUT_DIR}/${ZIP_NAME}" "${OUTPUT_DIR}/${ZIP_NAME_V2}"
 zip -r9 "${OUTPUT_DIR}/${ZIP_NAME}" . -x "*.git*" -x "*.DS_Store"
+cp -f "${OUTPUT_DIR}/${ZIP_NAME}" "${OUTPUT_DIR}/${ZIP_NAME_V2}"
 
 echo "Generated Magisk Module: ${OUTPUT_DIR}/${ZIP_NAME}"
+echo "Generated Magisk Module: ${OUTPUT_DIR}/${ZIP_NAME_V2}"
 
 # 4. Build Android APK
 echo "-----------------------------------------------------"

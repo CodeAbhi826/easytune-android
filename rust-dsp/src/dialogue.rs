@@ -22,6 +22,7 @@ pub struct DialogueEnhancer {
     presence: f32,
     atk: f32,
     rel: f32,
+    rel_fast: f32,
     enabled: bool,
 }
 
@@ -37,6 +38,7 @@ impl DialogueEnhancer {
             presence: 0.0,
             atk: coef(15.0, fs_f32),
             rel: coef(180.0, fs_f32),
+            rel_fast: coef(2.0, fs_f32),
             enabled: true,
         }
     }
@@ -61,7 +63,8 @@ impl DialogueEnhancer {
         const MAX_DUCK: f32 = 0.05594;
 
         let atk = self.atk;
-        let rel = self.rel;
+        let rel_slow = self.rel;
+        let rel_fast = self.rel_fast;
 
         for (a, b) in l.iter_mut().zip(r.iter_mut()) {
             let m = (*a + *b) * 0.5;
@@ -74,10 +77,10 @@ impl DialogueEnhancer {
             let abs_f = f_m.abs();
             let abs_m = m.abs();
 
-            let c_f = if abs_f > self.env_formant { atk } else { rel };
+            let c_f = if abs_f > self.env_formant { atk } else { rel_slow };
             self.env_formant += c_f * (abs_f - self.env_formant);
 
-            let c_w = if abs_m > self.env_wide { atk } else { rel };
+            let c_w = if abs_m > self.env_wide { atk } else { rel_slow };
             self.env_wide += c_w * (abs_m - self.env_wide);
 
             // Speech formant presence detection
@@ -94,9 +97,23 @@ impl DialogueEnhancer {
             };
 
             let formant_score = ((ratio - 0.28) / 0.35).clamp(0.0, 1.0);
-            let target_p = level * formant_score;
 
-            let c_p = if target_p > self.presence { atk } else { rel };
+            // High-volume anti-glare taper:
+            // Tapers 1950 Hz formant boost from 1.0 at env_wide <= 0.18 (-15 dBFS)
+            // down to 0.0 at env_wide >= 0.45 (-7 dBFS)
+            let high_taper = if self.env_wide <= 0.18 {
+                1.0
+            } else if self.env_wide >= 0.45 {
+                0.0
+            } else {
+                (0.45 - self.env_wide) / (0.45 - 0.18)
+            };
+
+            let target_p = level * formant_score * high_taper;
+
+            // Fast 2.0 ms release when abs_m > 0.40, preventing midrange shout
+            let effective_rel = if abs_m > 0.40 { rel_fast } else { rel_slow };
+            let c_p = if target_p > self.presence { atk } else { effective_rel };
             self.presence += c_p * (target_p - self.presence);
 
             // Dynamic enhancement

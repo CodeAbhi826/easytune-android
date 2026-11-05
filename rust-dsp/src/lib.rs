@@ -94,11 +94,19 @@ pub struct AudioBuffer {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct BufferProvider {
+    pub get_buffer: Option<unsafe extern "C" fn(cookie: *mut c_void, buffer: *mut AudioBuffer) -> i32>,
+    pub release_buffer: Option<unsafe extern "C" fn(cookie: *mut c_void, buffer: *mut AudioBuffer) -> i32>,
+    pub cookie: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct BufferConfig {
     pub buffer: AudioBuffer,
     pub sampling_rate: u32,
     pub channels: u32,
-    pub buffer_provider: *mut c_void,
+    pub buffer_provider: BufferProvider,
     pub format: u8,
     pub access_mode: u8,
     pub mask: u16,
@@ -158,7 +166,7 @@ pub struct AudioEffectLibrary {
 }
 
 /// Global atomic fallback for bypass state across all instances
-static GLOBAL_BYPASS: AtomicBool = AtomicBool::new(false);
+pub static GLOBAL_BYPASS: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
 pub struct EasyTuneEffectContext {
@@ -199,7 +207,7 @@ pub fn get_easytune_descriptor() -> EffectDescriptor {
         type_uuid: FX_IID_EASYTUNE,
         uuid: EASYTUNE_IMPL_UUID,
         api_version: 0x00020000, // EFFECT_CONTROL_API_VERSION = 2.0
-        flags: EFFECT_FLAG_TYPE_POST_PROC | EFFECT_FLAG_INSERT_FIRST | EFFECT_FLAG_HW_ACC_TUNNEL,
+        flags: EFFECT_FLAG_TYPE_POST_PROC | EFFECT_FLAG_INSERT_FIRST, // Removed EFFECT_FLAG_HW_ACC_TUNNEL
         cpu_load: 3,     // ~3 MIPS
         memory_usage: 1, // ~64 KB
         name: make_fixed_str("EasyTune Galaxy A20 DSP Engine"),
@@ -230,7 +238,11 @@ pub unsafe extern "C" fn lib_create_effect(
         buffer: AudioBuffer { frame_count: 0, raw: ptr::null_mut() },
         sampling_rate: 48000,
         channels: 2,
-        buffer_provider: ptr::null_mut(),
+        buffer_provider: BufferProvider {
+            get_buffer: None,
+            release_buffer: None,
+            cookie: ptr::null_mut(),
+        },
         format: AUDIO_FORMAT_PCM_FLOAT,
         access_mode: EFFECT_BUFFER_ACCESS_WRITE,
         mask: 0,
@@ -299,6 +311,62 @@ unsafe fn enable_flush_to_zero() {
     }
 }
 
+/// Helper function to decode audio_channel_mask_t or plain channel count
+pub fn decode_channel_count(channels_field: u32) -> usize {
+    match channels_field {
+        0 => 2, // default stereo
+        1 => 1, // mono mask AUDIO_CHANNEL_OUT_MONO (0x1) or 1
+        3 => 2, // stereo mask AUDIO_CHANNEL_OUT_STEREO (0x3)
+        other => {
+            // Count set bits if channel mask
+            let count = other.count_ones() as usize;
+            if count > 0 {
+                count
+            } else {
+                2
+            }
+        }
+    }
+}
+
+// Bionic system property getter
+#[cfg(target_os = "android")]
+extern "C" {
+    fn __system_property_get(name: *const libc::c_char, value: *mut libc::c_char) -> libc::c_int;
+}
+
+unsafe fn check_system_property_bypass() -> Option<bool> {
+    #[cfg(target_os = "android")]
+    {
+        let mut buf = [0 as libc::c_char; 92]; // PROP_VALUE_MAX = 92
+        let key = b"persist.sys.easytune.enable\0";
+        let len = __system_property_get(key.as_ptr() as *const libc::c_char, buf.as_mut_ptr());
+        if len > 0 {
+            let val = buf[0] as u8;
+            if val == b'0' {
+                return Some(true); // bypassed
+            } else if val == b'1' {
+                return Some(false); // active
+            }
+        }
+    }
+    None
+}
+
+unsafe fn is_file_bypass_active(path: *const libc::c_char) -> bool {
+    let fd = libc::open(path, libc::O_RDONLY);
+    if fd < 0 {
+        return false;
+    }
+    let mut byte: u8 = 0;
+    let n = libc::read(fd, &mut byte as *mut u8 as *mut libc::c_void, 1);
+    libc::close(fd);
+    if n <= 0 {
+        return true; // Empty file existence defaults to bypass
+    }
+    byte != b'0' // '0' means active (not bypassed); '1' or others mean bypass
+}
+
 // Effect Interface Callbacks
 pub unsafe extern "C" fn effect_process(
     self_handle: EffectHandle,
@@ -312,8 +380,8 @@ pub unsafe extern "C" fn effect_process(
     enable_flush_to_zero();
 
     let ctx = &mut *(self_handle as *mut EasyTuneEffectContext);
-    let frames = (*in_buf).frame_count;
-    if frames == 0 {
+    let total_frames = (*in_buf).frame_count;
+    if total_frames == 0 {
         return NO_ERROR;
     }
 
@@ -323,189 +391,249 @@ pub unsafe extern "C" fn effect_process(
         return EINVAL;
     }
 
-    // Path 2: Check shared filesystem flag every 32 blocks (~160 ms @ 256 frames)
+    // Triple-Path SELinux-Safe Toggle Synchronization:
+    // Check every 32 blocks (~160 ms @ 256 frames)
     ctx.block_counter = ctx.block_counter.wrapping_add(1);
     if ctx.block_counter % 32 == 0 {
-        unsafe fn is_file_bypass_active(path: *const libc::c_char) -> bool {
-            let fd = libc::open(path, libc::O_RDONLY);
-            if fd < 0 {
-                return false;
-            }
-            let mut byte: u8 = 0;
-            let n = libc::read(fd, &mut byte as *mut u8 as *mut libc::c_void, 1);
-            libc::close(fd);
-            if n <= 0 {
-                return true; // Empty file existence defaults to bypass
-            }
-            byte != b'0' // '0' means active (not bypassed); '1' or others mean bypass
+        let mut bypass_determined = false;
+
+        // Path 1: Bionic system property persist.sys.easytune.enable
+        if let Some(prop_bypass) = check_system_property_bypass() {
+            ctx.engine.set_bypass(prop_bypass);
+            bypass_determined = true;
         }
 
-        let flag_data_tmp = unsafe { is_file_bypass_active(b"/data/local/tmp/easytune.bypass\0".as_ptr() as *const _) };
-        let flag_dev = unsafe {
-            is_file_bypass_active(b"/dev/easytune.bypass\0".as_ptr() as *const _)
-                || is_file_bypass_active(b"/dev/easytune_bypass\0".as_ptr() as *const _)
-        };
-        let flag_exists = flag_data_tmp || flag_dev;
-        if flag_exists {
-            ctx.engine.set_bypass(true);
-        } else if ctx.enabled {
-            ctx.engine.set_bypass(false);
+        // Path 2: SELinux-labeled bypass files (/data/misc/audioserver and /data/vendor/audio)
+        if !bypass_determined {
+            let flag_audioserver = is_file_bypass_active(b"/data/misc/audioserver/easytune.bypass\0".as_ptr() as *const _);
+            let flag_vendor_audio = is_file_bypass_active(b"/data/vendor/audio/easytune.bypass\0".as_ptr() as *const _);
+
+            if flag_audioserver || flag_vendor_audio {
+                ctx.engine.set_bypass(true);
+                GLOBAL_BYPASS.store(true, Ordering::Relaxed);
+            } else {
+                let bp = GLOBAL_BYPASS.load(Ordering::Relaxed) || !ctx.enabled;
+                ctx.engine.set_bypass(bp);
+            }
+        } else {
+            GLOBAL_BYPASS.store(ctx.engine.is_bypassed(), Ordering::Relaxed);
         }
-        GLOBAL_BYPASS.store(ctx.engine.is_bypassed(), Ordering::Relaxed);
+    } else {
+        // Sync with GLOBAL_BYPASS across instances
+        let global_bp = GLOBAL_BYPASS.load(Ordering::Relaxed) || !ctx.enabled;
+        if ctx.engine.is_bypassed() != global_bp {
+            ctx.engine.set_bypass(global_bp);
+        }
     }
 
     let format = ctx.config.input_cfg.format;
     let access_mode = ctx.config.output_cfg.access_mode;
-    let channels = ctx.config.input_cfg.channels.max(1);
+    let channels = decode_channel_count(ctx.config.input_cfg.channels);
 
-    // Deinterleave and convert input format into scratch f32 planar buffers
-    let n = frames.min(MAX_DSP_BLOCK_FRAMES);
+    let mut frame_offset = 0;
+    while frame_offset < total_frames {
+        let chunk_frames = (total_frames - frame_offset).min(MAX_DSP_BLOCK_FRAMES);
 
-    match format {
-        AUDIO_FORMAT_PCM_FLOAT => {
-            let src = in_raw as *const f32;
-            if channels >= 2 {
-                for i in 0..n {
-                    ctx.scratch_l[i] = *src.add(i * 2);
-                    ctx.scratch_r[i] = *src.add(i * 2 + 1);
-                }
-            } else {
-                for i in 0..n {
-                    let s = *src.add(i);
-                    ctx.scratch_l[i] = s;
-                    ctx.scratch_r[i] = s;
-                }
-            }
-        }
-        AUDIO_FORMAT_PCM_16_BIT => {
-            let src = in_raw as *const i16;
-            const INV_16: f32 = 1.0 / 32768.0;
-            if channels >= 2 {
-                for i in 0..n {
-                    ctx.scratch_l[i] = *src.add(i * 2) as f32 * INV_16;
-                    ctx.scratch_r[i] = *src.add(i * 2 + 1) as f32 * INV_16;
-                }
-            } else {
-                for i in 0..n {
-                    let s = *src.add(i) as f32 * INV_16;
-                    ctx.scratch_l[i] = s;
-                    ctx.scratch_r[i] = s;
+        // Deinterleave and convert input format into scratch f32 planar buffers
+        match format {
+            AUDIO_FORMAT_PCM_FLOAT => {
+                let src = (in_raw as *const f32).add(frame_offset * channels);
+                if channels >= 2 {
+                    for i in 0..chunk_frames {
+                        ctx.scratch_l[i] = *src.add(i * channels);
+                        ctx.scratch_r[i] = *src.add(i * channels + 1);
+                    }
+                } else {
+                    for i in 0..chunk_frames {
+                        let s = *src.add(i);
+                        ctx.scratch_l[i] = s;
+                        ctx.scratch_r[i] = s;
+                    }
                 }
             }
-        }
-        AUDIO_FORMAT_PCM_32_BIT => {
-            let src = in_raw as *const i32;
-            const INV_32: f32 = 1.0 / 2147483648.0;
-            if channels >= 2 {
-                for i in 0..n {
-                    ctx.scratch_l[i] = *src.add(i * 2) as f32 * INV_32;
-                    ctx.scratch_r[i] = *src.add(i * 2 + 1) as f32 * INV_32;
-                }
-            } else {
-                for i in 0..n {
-                    let s = *src.add(i) as f32 * INV_32;
-                    ctx.scratch_l[i] = s;
-                    ctx.scratch_r[i] = s;
-                }
-            }
-        }
-        AUDIO_FORMAT_PCM_8_24_BIT => {
-            // Samsung Q8.23 fixed-point format (packed in 32-bit int)
-            let src = in_raw as *const i32;
-            const INV_24: f32 = 1.0 / 8388608.0; // 2^23
-            if channels >= 2 {
-                for i in 0..n {
-                    let l_samp = (*src.add(i * 2) << 8) >> 8;
-                    let r_samp = (*src.add(i * 2 + 1) << 8) >> 8;
-                    ctx.scratch_l[i] = l_samp as f32 * INV_24;
-                    ctx.scratch_r[i] = r_samp as f32 * INV_24;
-                }
-            } else {
-                for i in 0..n {
-                    let s_samp = (*src.add(i) << 8) >> 8;
-                    let s = s_samp as f32 * INV_24;
-                    ctx.scratch_l[i] = s;
-                    ctx.scratch_r[i] = s;
+            AUDIO_FORMAT_PCM_16_BIT => {
+                let src = (in_raw as *const i16).add(frame_offset * channels);
+                const INV_16: f32 = 1.0 / 32768.0;
+                if channels >= 2 {
+                    for i in 0..chunk_frames {
+                        ctx.scratch_l[i] = *src.add(i * channels) as f32 * INV_16;
+                        ctx.scratch_r[i] = *src.add(i * channels + 1) as f32 * INV_16;
+                    }
+                } else {
+                    for i in 0..chunk_frames {
+                        let s = *src.add(i) as f32 * INV_16;
+                        ctx.scratch_l[i] = s;
+                        ctx.scratch_r[i] = s;
+                    }
                 }
             }
-        }
-        _ => {
-            // Fallback: copy in to out directly
-            if in_raw != out_raw {
-                ptr::copy_nonoverlapping(in_raw as *const u8, out_raw as *mut u8, frames * (channels as usize) * 4);
+            AUDIO_FORMAT_PCM_32_BIT => {
+                let src = (in_raw as *const i32).add(frame_offset * channels);
+                const INV_32: f32 = 1.0 / 2147483648.0;
+                if channels >= 2 {
+                    for i in 0..chunk_frames {
+                        ctx.scratch_l[i] = *src.add(i * channels) as f32 * INV_32;
+                        ctx.scratch_r[i] = *src.add(i * channels + 1) as f32 * INV_32;
+                    }
+                } else {
+                    for i in 0..chunk_frames {
+                        let s = *src.add(i) as f32 * INV_32;
+                        ctx.scratch_l[i] = s;
+                        ctx.scratch_r[i] = s;
+                    }
+                }
             }
-            return NO_ERROR;
+            AUDIO_FORMAT_PCM_8_24_BIT => {
+                // Samsung Q8.23 fixed-point format (packed in 32-bit int)
+                let src = (in_raw as *const i32).add(frame_offset * channels);
+                const INV_24: f32 = 1.0 / 8388608.0; // 2^23
+                if channels >= 2 {
+                    for i in 0..chunk_frames {
+                        let l_samp = (*src.add(i * channels) << 8) >> 8;
+                        let r_samp = (*src.add(i * channels + 1) << 8) >> 8;
+                        ctx.scratch_l[i] = l_samp as f32 * INV_24;
+                        ctx.scratch_r[i] = r_samp as f32 * INV_24;
+                    }
+                } else {
+                    for i in 0..chunk_frames {
+                        let s_samp = (*src.add(i) << 8) >> 8;
+                        let s = s_samp as f32 * INV_24;
+                        ctx.scratch_l[i] = s;
+                        ctx.scratch_r[i] = s;
+                    }
+                }
+            }
+            _ => {
+                // Fallback: copy in to out directly
+                if in_raw != out_raw {
+                    ptr::copy_nonoverlapping(in_raw as *const u8, out_raw as *mut u8, total_frames * channels * 4);
+                }
+                return NO_ERROR;
+            }
         }
-    }
 
-    // Process through the 8-stage zero-latency engine
-    ctx.engine.process_block(&mut ctx.scratch_l[..n], &mut ctx.scratch_r[..n]);
+        // Process chunk through the 8-stage zero-latency engine
+        ctx.engine.process_block(&mut ctx.scratch_l[..chunk_frames], &mut ctx.scratch_r[..chunk_frames]);
 
-    // Re-interleave and convert back to output buffer
-    match format {
-        AUDIO_FORMAT_PCM_FLOAT => {
-            let dst = out_raw as *mut f32;
-            if access_mode == EFFECT_BUFFER_ACCESS_ACCUMULATE {
-                for i in 0..n {
-                    *dst.add(i * 2) += ctx.scratch_l[i];
-                    *dst.add(i * 2 + 1) += ctx.scratch_r[i];
-                }
-            } else {
-                for i in 0..n {
-                    *dst.add(i * 2) = ctx.scratch_l[i];
-                    *dst.add(i * 2 + 1) = ctx.scratch_r[i];
-                }
-            }
-        }
-        AUDIO_FORMAT_PCM_16_BIT => {
-            let dst = out_raw as *mut i16;
-            if access_mode == EFFECT_BUFFER_ACCESS_ACCUMULATE {
-                for i in 0..n {
-                    let vl = (ctx.scratch_l[i] * 32767.0).clamp(-32768.0, 32767.0) as i16;
-                    let vr = (ctx.scratch_r[i] * 32767.0).clamp(-32768.0, 32767.0) as i16;
-                    *dst.add(i * 2) = dst.add(i * 2).read().saturating_add(vl);
-                    *dst.add(i * 2 + 1) = dst.add(i * 2 + 1).read().saturating_add(vr);
-                }
-            } else {
-                for i in 0..n {
-                    *dst.add(i * 2) = (ctx.scratch_l[i] * 32767.0).clamp(-32768.0, 32767.0) as i16;
-                    *dst.add(i * 2 + 1) = (ctx.scratch_r[i] * 32767.0).clamp(-32768.0, 32767.0) as i16;
+        // Re-interleave and convert back to output buffer
+        match format {
+            AUDIO_FORMAT_PCM_FLOAT => {
+                let dst = (out_raw as *mut f32).add(frame_offset * channels);
+                if channels >= 2 {
+                    if access_mode == EFFECT_BUFFER_ACCESS_ACCUMULATE {
+                        for i in 0..chunk_frames {
+                            *dst.add(i * channels) += ctx.scratch_l[i];
+                            *dst.add(i * channels + 1) += ctx.scratch_r[i];
+                        }
+                    } else {
+                        for i in 0..chunk_frames {
+                            *dst.add(i * channels) = ctx.scratch_l[i];
+                            *dst.add(i * channels + 1) = ctx.scratch_r[i];
+                        }
+                    }
+                } else {
+                    if access_mode == EFFECT_BUFFER_ACCESS_ACCUMULATE {
+                        for i in 0..chunk_frames {
+                            *dst.add(i) += 0.5 * (ctx.scratch_l[i] + ctx.scratch_r[i]);
+                        }
+                    } else {
+                        for i in 0..chunk_frames {
+                            *dst.add(i) = 0.5 * (ctx.scratch_l[i] + ctx.scratch_r[i]);
+                        }
+                    }
                 }
             }
-        }
-        AUDIO_FORMAT_PCM_32_BIT => {
-            let dst = out_raw as *mut i32;
-            if access_mode == EFFECT_BUFFER_ACCESS_ACCUMULATE {
-                for i in 0..n {
-                    let vl = (ctx.scratch_l[i] * 2147483647.0).clamp(-2147483648.0, 2147483647.0) as i32;
-                    let vr = (ctx.scratch_r[i] * 2147483647.0).clamp(-2147483648.0, 2147483647.0) as i32;
-                    *dst.add(i * 2) = dst.add(i * 2).read().saturating_add(vl);
-                    *dst.add(i * 2 + 1) = dst.add(i * 2 + 1).read().saturating_add(vr);
-                }
-            } else {
-                for i in 0..n {
-                    *dst.add(i * 2) = (ctx.scratch_l[i] * 2147483647.0).clamp(-2147483648.0, 2147483647.0) as i32;
-                    *dst.add(i * 2 + 1) = (ctx.scratch_r[i] * 2147483647.0).clamp(-2147483648.0, 2147483647.0) as i32;
-                }
-            }
-        }
-        AUDIO_FORMAT_PCM_8_24_BIT => {
-            let dst = out_raw as *mut i32;
-            if access_mode == EFFECT_BUFFER_ACCESS_ACCUMULATE {
-                for i in 0..n {
-                    let vl = (ctx.scratch_l[i] * 8388607.0).clamp(-8388608.0, 8388607.0) as i32;
-                    let vr = (ctx.scratch_r[i] * 8388607.0).clamp(-8388608.0, 8388607.0) as i32;
-                    *dst.add(i * 2) = dst.add(i * 2).read().saturating_add(vl);
-                    *dst.add(i * 2 + 1) = dst.add(i * 2 + 1).read().saturating_add(vr);
-                }
-            } else {
-                for i in 0..n {
-                    *dst.add(i * 2) = (ctx.scratch_l[i] * 8388607.0).clamp(-8388608.0, 8388607.0) as i32;
-                    *dst.add(i * 2 + 1) = (ctx.scratch_r[i] * 8388607.0).clamp(-8388608.0, 8388607.0) as i32;
+            AUDIO_FORMAT_PCM_16_BIT => {
+                let dst = (out_raw as *mut i16).add(frame_offset * channels);
+                if channels >= 2 {
+                    if access_mode == EFFECT_BUFFER_ACCESS_ACCUMULATE {
+                        for i in 0..chunk_frames {
+                            let vl = (ctx.scratch_l[i] * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                            let vr = (ctx.scratch_r[i] * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                            *dst.add(i * channels) = dst.add(i * channels).read().saturating_add(vl);
+                            *dst.add(i * channels + 1) = dst.add(i * channels + 1).read().saturating_add(vr);
+                        }
+                    } else {
+                        for i in 0..chunk_frames {
+                            *dst.add(i * channels) = (ctx.scratch_l[i] * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                            *dst.add(i * channels + 1) = (ctx.scratch_r[i] * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                        }
+                    }
+                } else {
+                    if access_mode == EFFECT_BUFFER_ACCESS_ACCUMULATE {
+                        for i in 0..chunk_frames {
+                            let vm = (0.5 * (ctx.scratch_l[i] + ctx.scratch_r[i]) * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                            *dst.add(i) = dst.add(i).read().saturating_add(vm);
+                        }
+                    } else {
+                        for i in 0..chunk_frames {
+                            *dst.add(i) = (0.5 * (ctx.scratch_l[i] + ctx.scratch_r[i]) * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                        }
+                    }
                 }
             }
+            AUDIO_FORMAT_PCM_32_BIT => {
+                let dst = (out_raw as *mut i32).add(frame_offset * channels);
+                if channels >= 2 {
+                    if access_mode == EFFECT_BUFFER_ACCESS_ACCUMULATE {
+                        for i in 0..chunk_frames {
+                            let vl = (ctx.scratch_l[i] * 2147483647.0).clamp(-2147483648.0, 2147483647.0) as i32;
+                            let vr = (ctx.scratch_r[i] * 2147483647.0).clamp(-2147483648.0, 2147483647.0) as i32;
+                            *dst.add(i * channels) = dst.add(i * channels).read().saturating_add(vl);
+                            *dst.add(i * channels + 1) = dst.add(i * channels + 1).read().saturating_add(vr);
+                        }
+                    } else {
+                        for i in 0..chunk_frames {
+                            *dst.add(i * channels) = (ctx.scratch_l[i] * 2147483647.0).clamp(-2147483648.0, 2147483647.0) as i32;
+                            *dst.add(i * channels + 1) = (ctx.scratch_r[i] * 2147483647.0).clamp(-2147483648.0, 2147483647.0) as i32;
+                        }
+                    }
+                } else {
+                    if access_mode == EFFECT_BUFFER_ACCESS_ACCUMULATE {
+                        for i in 0..chunk_frames {
+                            let vm = (0.5 * (ctx.scratch_l[i] + ctx.scratch_r[i]) * 2147483647.0).clamp(-2147483648.0, 2147483647.0) as i32;
+                            *dst.add(i) = dst.add(i).read().saturating_add(vm);
+                        }
+                    } else {
+                        for i in 0..chunk_frames {
+                            *dst.add(i) = (0.5 * (ctx.scratch_l[i] + ctx.scratch_r[i]) * 2147483647.0).clamp(-2147483648.0, 2147483647.0) as i32;
+                        }
+                    }
+                }
+            }
+            AUDIO_FORMAT_PCM_8_24_BIT => {
+                let dst = (out_raw as *mut i32).add(frame_offset * channels);
+                if channels >= 2 {
+                    if access_mode == EFFECT_BUFFER_ACCESS_ACCUMULATE {
+                        for i in 0..chunk_frames {
+                            let vl = (ctx.scratch_l[i] * 8388607.0).clamp(-8388608.0, 8388607.0) as i32;
+                            let vr = (ctx.scratch_r[i] * 8388607.0).clamp(-8388608.0, 8388607.0) as i32;
+                            *dst.add(i * channels) = dst.add(i * channels).read().saturating_add(vl);
+                            *dst.add(i * channels + 1) = dst.add(i * channels + 1).read().saturating_add(vr);
+                        }
+                    } else {
+                        for i in 0..chunk_frames {
+                            *dst.add(i * channels) = (ctx.scratch_l[i] * 8388607.0).clamp(-8388608.0, 8388607.0) as i32;
+                            *dst.add(i * channels + 1) = (ctx.scratch_r[i] * 8388607.0).clamp(-8388608.0, 8388607.0) as i32;
+                        }
+                    }
+                } else {
+                    if access_mode == EFFECT_BUFFER_ACCESS_ACCUMULATE {
+                        for i in 0..chunk_frames {
+                            let vm = (0.5 * (ctx.scratch_l[i] + ctx.scratch_r[i]) * 8388607.0).clamp(-8388608.0, 8388607.0) as i32;
+                            *dst.add(i) = dst.add(i).read().saturating_add(vm);
+                        }
+                    } else {
+                        for i in 0..chunk_frames {
+                            *dst.add(i) = (0.5 * (ctx.scratch_l[i] + ctx.scratch_r[i]) * 8388607.0).clamp(-8388608.0, 8388607.0) as i32;
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
-        _ => {}
+
+        frame_offset += chunk_frames;
     }
 
     NO_ERROR
@@ -579,11 +707,29 @@ pub unsafe extern "C" fn effect_command(
             NO_ERROR
         }
         EFFECT_CMD_SET_PARAM => {
-            if cmd_data.is_null() || cmd_size < 8 {
+            if cmd_data.is_null() {
                 return EINVAL;
             }
-            let param_id = *(cmd_data as *const u32);
-            let param_val = *(cmd_data.add(4) as *const i32);
+            // Parse both 20-byte standard AOSP effect_param_t and 8-byte legacy
+            let (param_id, param_val) = if cmd_size >= 16 {
+                let psize = *(cmd_data.add(4) as *const u32);
+                let pid_offset = 12usize;
+                let val_offset = pid_offset + (((psize as usize) + 3) & !3);
+                if cmd_size >= (val_offset + 4) as u32 {
+                    let pid = *(cmd_data.add(pid_offset) as *const u32);
+                    let pval = *(cmd_data.add(val_offset) as *const i32);
+                    (pid, pval)
+                } else if cmd_size >= 8 {
+                    (*(cmd_data as *const u32), *(cmd_data.add(4) as *const i32))
+                } else {
+                    return EINVAL;
+                }
+            } else if cmd_size >= 8 {
+                (*(cmd_data as *const u32), *(cmd_data.add(4) as *const i32))
+            } else {
+                return EINVAL;
+            };
+
             if param_id == EASYTUNE_PARAM_BYPASS {
                 let bypass = param_val == 0;
                 ctx.enabled = !bypass;
@@ -597,14 +743,33 @@ pub unsafe extern "C" fn effect_command(
             NO_ERROR
         }
         EFFECT_CMD_GET_PARAM => {
-            if cmd_data.is_null() || reply_data.is_null() || reply_size.is_null() || *reply_size < 8 {
+            if cmd_data.is_null() || reply_data.is_null() || reply_size.is_null() {
                 return EINVAL;
             }
-            let param_id = *(cmd_data as *const u32);
-            if param_id == EASYTUNE_PARAM_BYPASS {
-                *(reply_data as *mut u32) = param_id;
-                *(reply_data.add(4) as *mut i32) = if ctx.engine.is_bypassed() { 0 } else { 1 };
-                *reply_size = 8;
+            if *reply_size >= 20 && cmd_size >= 16 {
+                // Parse 20-byte AOSP effect_param_t
+                let psize = *(cmd_data.add(4) as *const u32);
+                let pid_offset = 12usize;
+                let val_offset = pid_offset + (((psize as usize) + 3) & !3);
+                let param_id = *(cmd_data.add(pid_offset) as *const u32);
+
+                if param_id == EASYTUNE_PARAM_BYPASS {
+                    // Copy header from cmd_data
+                    ptr::copy_nonoverlapping(cmd_data as *const u8, reply_data as *mut u8, 12 + psize as usize);
+                    *(reply_data as *mut i32) = NO_ERROR;
+                    *(reply_data.add(8) as *mut u32) = 4; // vsize = sizeof(int32_t)
+                    *(reply_data.add(val_offset) as *mut i32) = if ctx.engine.is_bypassed() { 0 } else { 1 };
+                    *reply_size = (val_offset + 4) as u32;
+                }
+            } else if *reply_size >= 8 && cmd_size >= 4 {
+                let param_id = *(cmd_data as *const u32);
+                if param_id == EASYTUNE_PARAM_BYPASS {
+                    *(reply_data as *mut u32) = param_id;
+                    *(reply_data.add(4) as *mut i32) = if ctx.engine.is_bypassed() { 0 } else { 1 };
+                    *reply_size = 8;
+                }
+            } else {
+                return EINVAL;
             }
             NO_ERROR
         }

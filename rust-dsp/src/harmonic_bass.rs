@@ -7,8 +7,7 @@
 //! 2nd, 3rd, and 4th Chebyshev harmonics (2f + 3f + 4f) into the 180-420 Hz
 //! coupling zone where both transducers radiate cleanly.
 
-use super::biquad::{Biquad, Lr4, Lr4Crossover};
-use std::f64::consts::FRAC_1_SQRT_2;
+use super::biquad::{Lr4, Lr4Crossover};
 
 #[inline]
 fn coef(ms: f32, fs: f32) -> f32 {
@@ -20,14 +19,14 @@ pub struct HarmonicBass {
     _fs: f32,
     crossover_l: Lr4Crossover,
     crossover_r: Lr4Crossover,
-    harm_hp: Biquad,
+    harm_hp: Lr4,
     harm_lp: Lr4,
 
     // Envelope tracking states
     env_pk: f32,
     env: f32,
-    x2_mean: f32,
-    x4_mean: f32,
+    h2_mean: f32,
+    h4_mean: f32,
     env_fast: f32,
     env_slow: f32,
 
@@ -56,13 +55,13 @@ impl HarmonicBass {
             _fs: fs,
             crossover_l: Lr4Crossover::new(fs64, 135.0),
             crossover_r: Lr4Crossover::new(fs64, 135.0),
-            harm_hp: Biquad::highpass(fs64, 145.0, FRAC_1_SQRT_2),
+            harm_hp: Lr4::highpass(fs64, 145.0),
             harm_lp: Lr4::lowpass(fs64, 420.0),
 
             env_pk: 0.0,
             env: 0.0,
-            x2_mean: 0.0,
-            x4_mean: 0.0,
+            h2_mean: 0.0,
+            h4_mean: 0.0,
             env_fast: 0.0,
             env_slow: 0.0,
 
@@ -75,7 +74,7 @@ impl HarmonicBass {
             rel_slow: coef(80.0, fs),
 
             direct_gain: 1.0,
-            bass_gain: 0.58,
+            bass_gain: 0.42,
             bypassed: false,
             bypass_fade: 0.0,
             slew: 1.0 / (0.020 * fs).max(1.0),
@@ -118,23 +117,27 @@ impl HarmonicBass {
         self.env_slow += c_s * (ax - self.env_slow);
 
         let trans_norm = ((self.env_fast - self.env_slow) / self.env_fast.max(0.03)).clamp(0.0, 1.0);
-        let thud_boost = 1.0 + 0.32 * trans_norm * gate; // +2.4 dB punch on kick attacks
+        let thud_boost = 1.0 + 0.15 * trans_norm * gate;
 
         // 5. C^infinity Algebraic Soft-Normalizer & Zero-At-Rest Chebyshev Polynomials
-        let norm_denom = (self.env * self.env + x * x + 1e-8).sqrt();
-        let x_hat = x / norm_denom;
+        let norm_denom = (self.env * self.env + 0.06 * x * x + 1e-8).sqrt();
+        let x_hat = (x / norm_denom).clamp(-1.0, 1.0);
         let x2 = x_hat * x_hat;
-        self.x2_mean += self.smooth_env * (x2 - self.x2_mean);
-        let h2 = -2.0 * (x2 - self.x2_mean); // 2f harmonic, 0.0 at rest
-        let h3 = 3.0 * x_hat - 4.0 * (x2 * x_hat); // 3f harmonic
+
+        let h2_inst = (1.0 - 2.0 * x2) * gate;
+        self.h2_mean += self.smooth_env * (h2_inst - self.h2_mean);
+        let h2 = h2_inst - self.h2_mean;
+
+        let h3 = (3.0 * x_hat - 4.0 * (x2 * x_hat)) * gate;
+
         let x4 = x2 * x2;
-        let h4_inst = 8.0 * x4 - 8.0 * x2;
-        self.x4_mean += self.smooth_env * (h4_inst - self.x4_mean);
-        let h4 = h4_inst - self.x4_mean; // 4f harmonic
+        let h4_inst = (8.0 * x4 - 8.0 * x2 + 1.0) * gate;
+        self.h4_mean += self.smooth_env * (h4_inst - self.h4_mean);
+        let h4 = h4_inst - self.h4_mean;
 
-        let raw_harm = (self.env * 1.35) * gate * thud_boost * (0.45 * h2 + 0.38 * h3 + 0.17 * h4);
+        let raw_harm = self.env * thud_boost * (0.50 * h2 + 0.35 * h3 + 0.15 * h4);
 
-        // Band-limit harmonics: 145 Hz HPF + 420 Hz LR4 LPF
+        // Band-limit harmonics: 145 Hz LR4 HPF + 420 Hz LR4 LPF
         let harm_hp = self.harm_hp.process(raw_harm);
         let harm_filtered = self.harm_lp.process(harm_hp);
 
@@ -172,8 +175,8 @@ impl HarmonicBass {
         self.harm_lp.reset();
         self.env_pk = 0.0;
         self.env = 0.0;
-        self.x2_mean = 0.0;
-        self.x4_mean = 0.0;
+        self.h2_mean = 0.0;
+        self.h4_mean = 0.0;
         self.env_fast = 0.0;
         self.env_slow = 0.0;
     }

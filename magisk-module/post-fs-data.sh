@@ -1,6 +1,7 @@
 #!/system/bin/sh
 # EasyTune post-fs-data initialization script
 # Dynamically patches audio_effects.xml and audio_effects_sec.xml
+# Supports chaining onto existing active audio / Dual-Speaker Magisk modules
 
 MODDIR=${0%/*}
 
@@ -12,15 +13,59 @@ chcon u:object_r:vendor_file:s0 $MODDIR/system/vendor/lib64/soundfx/libeasytune_
 
 mkdir -p $MODDIR/system/vendor/etc
 
+# Find base configuration:
+# 1. Scans /data/adb/modules/* for any active audio/dual-speaker module's audio_effects[_sec].xml
+# 2. Skips easytune's own module directory and disabled/removed modules
+# 3. Falls back to stock /vendor/etc or /system/etc
+find_base_xml() {
+    # Scan active Magisk modules for vendor audio_effects_sec.xml
+    for mod in /data/adb/modules/*; do
+        [ ! -d "$mod" ] && continue
+        case "$mod" in
+            *easytune*) continue ;;
+        esac
+        [ -f "$mod/disable" ] && continue
+        [ -f "$mod/remove" ] && continue
+
+        if [ -f "$mod/system/vendor/etc/audio_effects_sec.xml" ]; then
+            echo "$mod/system/vendor/etc/audio_effects_sec.xml"
+            return
+        elif [ -f "$mod/system/vendor/etc/audio_effects.xml" ]; then
+            echo "$mod/system/vendor/etc/audio_effects.xml"
+            return
+        elif [ -f "$mod/system/etc/audio_effects_sec.xml" ]; then
+            echo "$mod/system/etc/audio_effects_sec.xml"
+            return
+        elif [ -f "$mod/system/etc/audio_effects.xml" ]; then
+            echo "$mod/system/etc/audio_effects.xml"
+            return
+        fi
+    done
+
+    # Fallback to stock system/vendor files
+    if [ -f /vendor/etc/audio_effects_sec.xml ]; then
+        echo "/vendor/etc/audio_effects_sec.xml"
+    elif [ -f /vendor/etc/audio_effects.xml ]; then
+        echo "/vendor/etc/audio_effects.xml"
+    elif [ -f /system/etc/audio_effects_sec.xml ]; then
+        echo "/system/etc/audio_effects_sec.xml"
+    elif [ -f /system/etc/audio_effects.xml ]; then
+        echo "/system/etc/audio_effects.xml"
+    fi
+}
+
 # Patch an audio effects XML configuration file
 patch_xml() {
     local SRC="$1"
     local DEST="$2"
 
-    [ ! -f "$SRC" ] && return
+    [ -z "$SRC" ] || [ ! -f "$SRC" ] && return
 
-    # Skip if already patched
+    # If already patched in source, ensure copied to destination with proper permissions
     if grep -q "libeasytune_effect.so" "$SRC"; then
+        cp -f "$SRC" "$DEST"
+        chmod 0644 "$DEST"
+        chcon u:object_r:vendor_configs_file:s0 "$DEST" 2>/dev/null
         return
     fi
 
@@ -37,8 +82,15 @@ patch_xml() {
         sed -i '/<effects>/a \        <effect name="easytune" library="easytune" uuid="f4a5c8d0-7e2b-49b1-9c6a-82d3e1b0a205"/>' "$DEST"
     fi
 
-    # Inject stream postprocessing hook into music, movie, and voice_call streams
-    for st in music movie voice_call; do
+    # Ensure postprocess section exists
+    if ! grep -q "<postprocess>" "$DEST"; then
+        if grep -q "</audio_effects_conf>" "$DEST"; then
+            sed -i 's|</audio_effects_conf>|    <postprocess>\n    </postprocess>\n</audio_effects_conf>|' "$DEST"
+        fi
+    fi
+
+    # Inject stream postprocessing hook ONLY into music and movie (never voice_call)
+    for st in music movie; do
         if grep -q "<stream type=\"$st\">" "$DEST"; then
             sed -i "/<stream type=\"$st\">/a \\            <apply effect=\"easytune\"/>" "$DEST"
         elif grep -q "<postprocess>" "$DEST"; then
@@ -50,13 +102,19 @@ patch_xml() {
     chcon u:object_r:vendor_configs_file:s0 "$DEST"
 }
 
-# On Samsung devices, audio_effects_sec.xml takes precedence. Never patch multiple XML files simultaneously
-# to avoid duplicate UUID registration causing EffectsFactory to place easytune into Skipped effects.
-if [ -f /vendor/etc/audio_effects_sec.xml ]; then
-    patch_xml /vendor/etc/audio_effects_sec.xml $MODDIR/system/vendor/etc/audio_effects_sec.xml
-elif [ -f /vendor/etc/audio_effects.xml ]; then
-    patch_xml /vendor/etc/audio_effects.xml $MODDIR/system/vendor/etc/audio_effects.xml
-elif [ -f /system/etc/audio_effects.xml ]; then
-    mkdir -p $MODDIR/system/etc
-    patch_xml /system/etc/audio_effects.xml $MODDIR/system/etc/audio_effects.xml
+BASE_XML=$(find_base_xml)
+
+if [ -n "$BASE_XML" ]; then
+    case "$BASE_XML" in
+        *audio_effects_sec.xml)
+            patch_xml "$BASE_XML" "$MODDIR/system/vendor/etc/audio_effects_sec.xml"
+            ;;
+        *system/etc/audio_effects*)
+            mkdir -p "$MODDIR/system/etc"
+            patch_xml "$BASE_XML" "$MODDIR/system/etc/audio_effects.xml"
+            ;;
+        *)
+            patch_xml "$BASE_XML" "$MODDIR/system/vendor/etc/audio_effects.xml"
+            ;;
+    esac
 fi

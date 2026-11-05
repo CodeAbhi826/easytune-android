@@ -22,20 +22,25 @@ fn coef(ms: f32, fs: f32) -> f32 {
 
 pub struct Compressor {
     det_hp: [Biquad; 2],
-    env: f32,
-    env_full: f32,
+    env_peak: f32,
+    rel_peak: f32,
+
+    env_short: f32,
+    atk_short: f32,
+    rel_short: f32,
+
+    env_long: f32,
+    atk_long: f32,
+    rel_long: f32,
+
     gain: f32,
-    gate_gain: f32,
-    atk: f32,
-    rel: f32,
-    gate_atk: f32,
-    gate_rel: f32,
-    threshold: f32,
-    slope: f32,
-    gate_floor: f32,
-    ln_gate: f32,
-    ln_span: f32,
-    ln_boost_max: f32,
+    atk_gain_down: f32,
+    rel_gain_down: f32,
+    atk_gain_up: f32,
+    rel_gain_up: f32,
+
+    thr_down: f32,
+    slope_down: f32,
     enabled: bool,
 }
 
@@ -44,35 +49,34 @@ impl Compressor {
         let fs = sample_rate as f32;
         let fs64 = sample_rate as f64;
 
-        // -15.0 dBFS downward threshold
-        let threshold = 10f32.powf(-15.0 / 20.0);
-        // -54.0 dBFS gate floor
-        let gate_floor = 10f32.powf(-54.0 / 20.0);
-        // +5.5 dB upward leveling boost max
-        let boost_max = 10f32.powf(5.5 / 20.0);
-        let ln_gate = gate_floor.ln();
-        let ln_span = (threshold.ln() - ln_gate).max(0.1);
-        let ln_boost_max = boost_max.ln();
+        // Downward protection above -6.0 dBFS (0.5011872) at 3.0:1 ratio
+        let thr_down = 10f32.powf(-6.0 / 20.0);
+        let slope_down = 1.0 - 1.0 / 3.0; // 3.0:1 ratio
 
         Self {
             det_hp: [
-                Biquad::highpass(fs64, 300.0, FRAC_1_SQRT_2),
-                Biquad::highpass(fs64, 300.0, FRAC_1_SQRT_2),
+                Biquad::highpass(fs64, 250.0, FRAC_1_SQRT_2),
+                Biquad::highpass(fs64, 250.0, FRAC_1_SQRT_2),
             ],
-            env: 0.0,
-            env_full: 0.0,
+            env_peak: 0.0,
+            rel_peak: coef(120.0, fs),
+
+            env_short: 0.0,
+            atk_short: coef(5.0, fs),
+            rel_short: coef(80.0, fs),
+
+            env_long: 0.0,
+            atk_long: coef(350.0, fs),
+            rel_long: coef(1200.0, fs),
+
             gain: 1.0,
-            gate_gain: 1.0,
-            atk: coef(25.0, fs),
-            rel: coef(250.0, fs),
-            gate_atk: coef(5.0, fs),
-            gate_rel: coef(250.0, fs),
-            threshold,
-            slope: 1.0 - 1.0 / 2.2, // ratio = 2.2:1
-            gate_floor,
-            ln_gate,
-            ln_span,
-            ln_boost_max,
+            atk_gain_down: coef(0.18, fs), // 0.18 ms attack
+            rel_gain_down: coef(120.0, fs),
+            atk_gain_up: coef(50.0, fs),
+            rel_gain_up: coef(250.0, fs),
+
+            thr_down,
+            slope_down,
             enabled: true,
         }
     }
@@ -82,7 +86,7 @@ impl Compressor {
     }
 
     pub fn current_gain(&self) -> f32 {
-        self.gain * self.gate_gain
+        self.gain
     }
 
     #[inline]
@@ -91,64 +95,70 @@ impl Compressor {
             return;
         }
 
-        let thr = self.threshold;
-        let slope = self.slope;
-        let gate_floor = self.gate_floor;
-        let ln_gate = self.ln_gate;
-        let ln_span = self.ln_span;
-        let ln_boost_max = self.ln_boost_max;
+        let thr_down = self.thr_down;
+        let slope_down = self.slope_down;
 
         for (a, b) in l.iter_mut().zip(r.iter_mut()) {
-            // Sidechain high-passed detector
+            let full_det = (*a).abs().max((*b).abs());
+
+            // 1. Instantaneous peak capture with 120 ms release
+            if full_det > self.env_peak {
+                self.env_peak = full_det;
+            } else {
+                self.env_peak += self.rel_peak * (full_det - self.env_peak);
+            }
+
+            // 2. High-passed 250 Hz detector for speech envelopes
             let dl = self.det_hp[0].process(*a).abs();
             let dr = self.det_hp[1].process(*b).abs();
-            let det = dl.max(dr);
+            let speech_det = dl.max(dr);
 
-            let a_c = if det > self.env { self.atk } else { self.rel };
-            self.env += a_c * (det - self.env);
+            let c_s = if speech_det > self.env_short { self.atk_short } else { self.rel_short };
+            self.env_short += c_s * (speech_det - self.env_short);
 
-            let full_det = (*a).abs().max((*b).abs());
-            let full_c = if full_det > self.env_full { self.atk } else { self.rel };
-            self.env_full += full_c * (full_det - self.env_full);
+            let c_l = if speech_det > self.env_long { self.atk_long } else { self.rel_long };
+            self.env_long += c_l * (speech_det - self.env_long);
 
-            let env_up = self.env.max(self.env_full);
-
-            let (target_agc, target_gate) = if self.env > thr {
-                ((self.env / thr).powf(-slope), 1.0)
-            } else if env_up > thr {
-                (1.0, 1.0)
-            } else if env_up > gate_floor {
-                let x = ((env_up.ln() - ln_gate) / ln_span).clamp(0.0, 1.0);
-                let curve = (1.0 - x).powf(0.80);
-                ((curve * ln_boost_max).exp(), 1.0)
+            // 3. Compute target gain:
+            // Downward protection above -6 dBFS takes absolute priority
+            let target_gain = if self.env_peak > thr_down {
+                (self.env_peak / thr_down).powf(-slope_down)
+            } else if self.env_short > 0.003 && self.env_long > self.env_short * 1.08 && self.env_long < thr_down {
+                // Relative upward boost (max +2.0 dB = 1.2589x) for quiet syllables in a sentence
+                let diff_ratio = ((self.env_long - self.env_short * 1.08) / self.env_long.max(1e-4)).clamp(0.0, 1.0);
+                1.0 + 0.2589 * diff_ratio
             } else {
-                let gate = if env_up > 1e-9 {
-                    (env_up / gate_floor).sqrt().min(1.0)
-                } else {
-                    0.0
-                };
-                (1.0, gate)
+                1.0
             };
 
-            let g_c = if target_agc < self.gain { self.atk } else { self.rel };
-            self.gain += g_c * (target_agc - self.gain);
+            // Gain filter ballistics:
+            // Downward peak protection (target_gain < 1.0) MUST use fast 0.18 ms attack,
+            // while returning from upward speech boost uses rel_gain_up.
+            let g_c = if target_gain < self.gain {
+                if target_gain < 1.0 {
+                    self.atk_gain_down
+                } else {
+                    self.rel_gain_up
+                }
+            } else if self.gain < 1.0 {
+                self.rel_gain_down
+            } else {
+                self.atk_gain_up
+            };
+            self.gain += g_c * (target_gain - self.gain);
 
-            let gt_c = if target_gate > self.gate_gain { self.gate_atk } else { self.gate_rel };
-            self.gate_gain += gt_c * (target_gate - self.gate_gain);
-
-            let g = self.gain * self.gate_gain;
-            *a *= g;
-            *b *= g;
+            *a *= self.gain;
+            *b *= self.gain;
         }
     }
 
     pub fn reset(&mut self) {
         self.det_hp[0].reset();
         self.det_hp[1].reset();
-        self.env = 0.0;
-        self.env_full = 0.0;
+        self.env_peak = 0.0;
+        self.env_short = 0.0;
+        self.env_long = 0.0;
         self.gain = 1.0;
-        self.gate_gain = 1.0;
     }
 }
 
@@ -170,15 +180,15 @@ pub struct Limiter {
 impl Limiter {
     pub fn new(sample_rate: u32) -> Self {
         let fs = sample_rate as f32;
-        // -0.8 dBFS = 0.91201085
-        let threshold = 10f32.powf(-0.8 / 20.0);
+        // -1.0 dBFS = 0.8912509
+        let threshold = 10f32.powf(-1.0 / 20.0);
 
         Self {
             gain: 1.0,
             atk: coef(0.12, fs),
             rel: coef(45.0, fs),
             threshold,
-            clip: 0.95,
+            clip: 0.94,
             lookahead_l: [0.0; LIMITER_LOOKAHEAD_SAMPLES],
             lookahead_r: [0.0; LIMITER_LOOKAHEAD_SAMPLES],
             la_peak: [0.0; LIMITER_LOOKAHEAD_SAMPLES],

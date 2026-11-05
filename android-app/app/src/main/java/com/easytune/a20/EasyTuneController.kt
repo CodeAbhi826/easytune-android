@@ -20,6 +20,8 @@ object EasyTuneController {
     // Implementation UUID: f4a5c8d0-7e2b-49b1-9c6a-82d3e1b0a205
     val EASYTUNE_IMPL_UUID: UUID = UUID.fromString("f4a5c8d0-7e2b-49b1-9c6a-82d3e1b0a205")
 
+    private const val AUDIOSERVER_BYPASS_FILE = "/data/misc/audioserver/easytune.bypass"
+    private const val VENDOR_AUDIO_BYPASS_FILE = "/data/vendor/audio/easytune.bypass"
     private const val BYPASS_FLAG_FILE = "/data/local/tmp/easytune.bypass"
     private const val DEV_BYPASS_FLAG_FILE = "/dev/easytune.bypass"
 
@@ -27,33 +29,37 @@ object EasyTuneController {
 
     /**
      * Checks if EasyTune DSP is currently enabled.
-     * Combines saved preferences and presence of the bypass flag file.
+     * Combines saved preferences, system property, and presence of bypass flag files.
      */
     fun isEasyTuneEnabled(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val prefEnabled = prefs.getBoolean(PREF_KEY_ENABLED, true)
+
+        val audioserverBypass = File(AUDIOSERVER_BYPASS_FILE)
+        val vendorBypass = File(VENDOR_AUDIO_BYPASS_FILE)
         val bypassFile = File(BYPASS_FLAG_FILE)
         val devBypassFile = File(DEV_BYPASS_FLAG_FILE)
-        if (bypassFile.exists() || devBypassFile.exists()) {
+        if (audioserverBypass.exists() || vendorBypass.exists() || bypassFile.exists() || devBypassFile.exists()) {
             return false
         }
         return prefEnabled
     }
 
     /**
-     * Sets EasyTune enabled/disabled state using Dual-Path synchronization:
+     * Sets EasyTune enabled/disabled state using Triple-Path synchronization:
      * Path 1: AOSP AudioEffect UUID binder on audioSession = 0.
-     * Path 2: Root shell creating/removing /data/local/tmp/easytune.bypass and /dev/easytune.bypass.
+     * Path 2: Root shell updating persist.sys.easytune.enable and creating/removing SELinux-safe bypass files.
+     * Path 3: Direct application state notification.
      */
     fun setEasyTuneEnabled(context: Context, enabled: Boolean) {
         // 1. Save state in SharedPreferences
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(PREF_KEY_ENABLED, enabled).apply()
 
-        // 2. Dual-Path: Root file flag & system property synchronization
+        // 2. Triple-Path: Root file flag & system property synchronization
         syncViaRoot(enabled)
 
-        // 3. Dual-Path: AudioEffect API invocation
+        // 3. Triple-Path: AudioEffect API invocation
         syncViaAudioEffect(enabled)
 
         // 4. Notify app components and Quick Settings tile
@@ -87,23 +93,30 @@ object EasyTuneController {
         Thread {
             try {
                 val cmd = if (enabled) {
-                    "rm -f $BYPASS_FLAG_FILE $DEV_BYPASS_FLAG_FILE 2>/dev/null; setprop persist.sys.easytune.enable 1"
+                    "rm -f $AUDIOSERVER_BYPASS_FILE $VENDOR_AUDIO_BYPASS_FILE $BYPASS_FLAG_FILE $DEV_BYPASS_FLAG_FILE 2>/dev/null; setprop persist.sys.easytune.enable 1"
                 } else {
-                    "touch $BYPASS_FLAG_FILE $DEV_BYPASS_FLAG_FILE && chmod 666 $BYPASS_FLAG_FILE $DEV_BYPASS_FLAG_FILE; setprop persist.sys.easytune.enable 0"
+                    "mkdir -p /data/misc/audioserver /data/vendor/audio 2>/dev/null; " +
+                    "touch $AUDIOSERVER_BYPASS_FILE $VENDOR_AUDIO_BYPASS_FILE $BYPASS_FLAG_FILE $DEV_BYPASS_FLAG_FILE 2>/dev/null; " +
+                    "chmod 666 $AUDIOSERVER_BYPASS_FILE $VENDOR_AUDIO_BYPASS_FILE $BYPASS_FLAG_FILE $DEV_BYPASS_FLAG_FILE 2>/dev/null; " +
+                    "setprop persist.sys.easytune.enable 0"
                 }
                 val process = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
                 process.waitFor()
             } catch (e: Exception) {
                 // If su fails or device is not rooted at runtime, fallback to direct File I/O
                 try {
-                    val file1 = File(BYPASS_FLAG_FILE)
-                    val file2 = File(DEV_BYPASS_FLAG_FILE)
+                    val files = listOf(
+                        File(AUDIOSERVER_BYPASS_FILE),
+                        File(VENDOR_AUDIO_BYPASS_FILE),
+                        File(BYPASS_FLAG_FILE),
+                        File(DEV_BYPASS_FLAG_FILE)
+                    )
                     if (enabled) {
-                        if (file1.exists()) file1.delete()
-                        if (file2.exists()) file2.delete()
+                        files.forEach { if (it.exists()) it.delete() }
                     } else {
-                        try { file1.createNewFile(); file1.setReadable(true, false) } catch (_: Exception) {}
-                        try { file2.createNewFile(); file2.setReadable(true, false) } catch (_: Exception) {}
+                        files.forEach {
+                            try { it.parentFile?.mkdirs(); it.createNewFile(); it.setReadable(true, false) } catch (_: Exception) {}
+                        }
                     }
                 } catch (ioe: Exception) {
                     Log.w(TAG, "Root and fallback flag file sync failed: ${ioe.message}")

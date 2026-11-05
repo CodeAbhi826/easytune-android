@@ -87,6 +87,7 @@ impl EasyTuneEngine {
 
     pub fn set_bypass(&mut self, bypass: bool) {
         self.bypass = bypass;
+        self.bass.set_bypass(bypass);
     }
 
     pub fn is_bypassed(&self) -> bool {
@@ -95,6 +96,10 @@ impl EasyTuneEngine {
 
     pub fn bypass_fade(&self) -> f32 {
         self.bypass_fade
+    }
+
+    pub fn compressor_gain(&self) -> f32 {
+        self.comp.current_gain()
     }
 
     /// Process planar stereo audio in-place.

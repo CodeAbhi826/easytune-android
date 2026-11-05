@@ -39,8 +39,8 @@ impl DynamicLoudness {
         let fs = sample_rate as f64;
         let fs_f32 = sample_rate as f32;
 
-        let bass_init = Coefs::peaking(fs, 220.0, 1.0, 2.8);
-        let treble_init = Coefs::highshelf(fs, 10000.0, 0.7, 1.0);
+        let bass_init = Coefs::peaking(fs, 200.0, 0.9, 0.0);
+        let treble_init = Coefs::highshelf(fs, 10000.0, 0.7, 0.0);
 
         Self {
             fs,
@@ -50,14 +50,14 @@ impl DynamicLoudness {
             treble_target_c: treble_init,
 
             env: 0.0,
-            atk: coef(50.0, fs_f32),
+            atk: coef(1.0, fs_f32),
             rel: coef(400.0, fs_f32),
-            slew: (1.0 - (-1.0 / (0.050 * fs)).exp()) as f64,
+            slew: (1.0 - (-1.0 / (0.0015 * fs)).exp()) as f64,
 
-            _cur_bass_db: 2.8,
-            _cur_treble_db: 1.0,
-            target_bass_db: 2.8,
-            target_treble_db: 1.0,
+            _cur_bass_db: 0.0,
+            _cur_treble_db: 0.0,
+            target_bass_db: 0.0,
+            target_treble_db: 0.0,
 
             enabled: true,
         }
@@ -85,28 +85,32 @@ impl DynamicLoudness {
             self.env += c * (p - self.env);
         }
 
-        // Compute target dB boosts from programme envelope:
-        // -18 dBFS = 0.1258925
-        // -6 dBFS  = 0.5011872
-        const LEVEL_LOW: f32 = 0.1258925;
-        const LEVEL_HIGH: f32 = 0.5011872;
+        // Taper to 0.0 below SILENCE_FLOOR = 0.0025 (-52 dBFS) and above LEVEL_HIGH = 0.2511886 (-12 dBFS)
+        // With max boost +1.2 dB at 200 Hz (Q = 0.9) and +0.6 dB at 10 kHz
+        const SILENCE_FLOOR: f32 = 0.0025;
+        const LEVEL_LOW: f32 = 0.0100; // -40 dBFS full warmth
+        const LEVEL_HIGH: f32 = 0.2511886; // -12 dBFS
 
-        let taper = if self.env <= LEVEL_LOW {
-            1.0f64
+        let taper = if self.env <= SILENCE_FLOOR {
+            0.0f64
+        } else if self.env < LEVEL_LOW {
+            // Smoothly ramp up from silence floor to level low
+            ((self.env - SILENCE_FLOOR) / (LEVEL_LOW - SILENCE_FLOOR)) as f64
         } else if self.env >= LEVEL_HIGH {
             0.0f64
         } else {
+            // Smoothly taper down from level low to level high
             ((LEVEL_HIGH - self.env) / (LEVEL_HIGH - LEVEL_LOW)) as f64
         };
 
-        let new_target_bass = 2.8 * taper;
-        let new_target_treble = 1.0 * taper;
+        let new_target_bass = 1.2 * taper;
+        let new_target_treble = 0.6 * taper;
 
-        // Update target coefficients if changed by more than 0.05 dB
-        if (new_target_bass - self.target_bass_db).abs() > 0.05 || (new_target_treble - self.target_treble_db).abs() > 0.05 {
+        // Update target coefficients if changed by more than 0.02 dB
+        if (new_target_bass - self.target_bass_db).abs() > 0.02 || (new_target_treble - self.target_treble_db).abs() > 0.02 {
             self.target_bass_db = new_target_bass;
             self.target_treble_db = new_target_treble;
-            self.bass_target_c = Coefs::peaking(self.fs, 220.0, 1.0, self.target_bass_db);
+            self.bass_target_c = Coefs::peaking(self.fs, 200.0, 0.9, self.target_bass_db);
             self.treble_target_c = Coefs::highshelf(self.fs, 10000.0, 0.7, self.target_treble_db);
         }
 
@@ -129,5 +133,9 @@ impl DynamicLoudness {
         self.treble[0].reset();
         self.treble[1].reset();
         self.env = 0.0;
+        self.target_bass_db = 0.0;
+        self.target_treble_db = 0.0;
+        self._cur_bass_db = 0.0;
+        self._cur_treble_db = 0.0;
     }
 }

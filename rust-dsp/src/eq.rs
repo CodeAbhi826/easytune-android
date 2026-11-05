@@ -28,27 +28,19 @@ pub struct BandSpec {
     pub gain_db: f64,
 }
 
+pub const EQ_PRE_TRIM: f32 = 0.91201084; // -0.8 dB pre-trim
+
 pub const GALAXY_A20_EQ_SPECS: [BandSpec; NUM_BANDS] = [
-    // Band 0: Sub-130 Hz excursion cut
     BandSpec { filter_type: FilterType::HighPass,  freq: 130.0,   q: 0.70710678, gain_db: 0.0 },
-    // Band 1: Psychoacoustic Bass Anchor
-    BandSpec { filter_type: FilterType::Peaking,   freq: 210.0,   q: 1.30,       gain_db: 2.0 },
-    // Band 2: Vocal Chest Warmth
-    BandSpec { filter_type: FilterType::Peaking,   freq: 285.0,   q: 1.55,       gain_db: 2.2 },
-    // Band 3: Phone Chassis Cavity Cut (anti-boxiness)
-    BandSpec { filter_type: FilterType::Peaking,   freq: 520.0,   q: 2.20,       gain_db: -3.5 },
-    // Band 4: Earpiece & Bottom Grille Nasal Notch
-    BandSpec { filter_type: FilterType::Peaking,   freq: 1150.0,  q: 3.60,       gain_db: -4.8 },
-    // Band 5: Intimate Vocal Core
-    BandSpec { filter_type: FilterType::Peaking,   freq: 2050.0,  q: 1.30,       gain_db: 1.2 },
-    // Band 6: Cone-Breakup Anti-Glare
-    BandSpec { filter_type: FilterType::Peaking,   freq: 3850.0,  q: 1.80,       gain_db: -2.2 },
-    // Band 7: Sibilance & Grille Diffraction Notch
-    BandSpec { filter_type: FilterType::Peaking,   freq: 6800.0,  q: 2.20,       gain_db: -2.0 },
-    // Band 8: Airy Sparkle
-    BandSpec { filter_type: FilterType::HighShelf, freq: 10000.0, q: 0.70,       gain_db: 1.4 },
-    // Band 9: Upper-Air Extension
-    BandSpec { filter_type: FilterType::Peaking,   freq: 14500.0, q: 0.90,       gain_db: 0.8 },
+    BandSpec { filter_type: FilterType::Peaking,   freq: 200.0,   q: 1.40,       gain_db: 1.5 },
+    BandSpec { filter_type: FilterType::Peaking,   freq: 285.0,   q: 1.70,       gain_db: 1.2 },
+    BandSpec { filter_type: FilterType::Peaking,   freq: 520.0,   q: 3.20,       gain_db: -3.0 },
+    BandSpec { filter_type: FilterType::Peaking,   freq: 1150.0,  q: 4.20,       gain_db: -4.0 },
+    BandSpec { filter_type: FilterType::Peaking,   freq: 2000.0,  q: 1.50,       gain_db: 0.6 },
+    BandSpec { filter_type: FilterType::Peaking,   freq: 3750.0,  q: 2.00,       gain_db: -2.6 },
+    BandSpec { filter_type: FilterType::Peaking,   freq: 6800.0,  q: 2.50,       gain_db: -2.2 },
+    BandSpec { filter_type: FilterType::HighShelf, freq: 10500.0, q: 0.70710678, gain_db: 1.0 },
+    BandSpec { filter_type: FilterType::Peaking,   freq: 14500.0, q: 1.00,       gain_db: 0.6 },
 ];
 
 pub struct GalaxyA20Eq {
@@ -59,8 +51,8 @@ pub struct GalaxyA20Eq {
 impl GalaxyA20Eq {
     pub fn new(sample_rate: u32) -> Self {
         let fs = sample_rate as f64;
-        let mut bands_l = [Biquad::highpass(fs, 130.0, 0.7071); NUM_BANDS];
-        let mut bands_r = [Biquad::highpass(fs, 130.0, 0.7071); NUM_BANDS];
+        let mut bands_l = [Biquad::highpass(fs, 130.0, 0.70710678); NUM_BANDS];
+        let mut bands_r = [Biquad::highpass(fs, 130.0, 0.70710678); NUM_BANDS];
 
         for i in 0..NUM_BANDS {
             let spec = &GALAXY_A20_EQ_SPECS[i];
@@ -78,8 +70,8 @@ impl GalaxyA20Eq {
 
     #[inline]
     pub fn process_sample(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let mut sl = l;
-        let mut sr = r;
+        let mut sl = l * EQ_PRE_TRIM;
+        let mut sr = r * EQ_PRE_TRIM;
         for i in 0..NUM_BANDS {
             sl = self.bands_l[i].process(sl);
             sr = self.bands_r[i].process(sr);
