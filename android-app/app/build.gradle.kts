@@ -11,7 +11,7 @@ android {
         applicationId = "com.easytune.a20"
         minSdk = 26
         targetSdk = 34
-        versionCode = 100
+        versionCode = 101
         versionName = "1.0.0"
     }
 
@@ -33,8 +33,16 @@ android {
     kotlinOptions {
         jvmTarget = "1.8"
     }
+
+    sourceSets {
+        getByName("main") {
+            java.srcDirs("src/main/java")
+        }
+    }
 }
 
 dependencies {
     // Pure lightweight zero-bloat Android framework
 }
+
+

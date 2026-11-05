@@ -25,3 +25,17 @@ else
 fi
 setprop service.adb.tcp.port 5555
 
+# Fallback: ensure Earphone Volume is initialized to 9 for top earpiece speaker playback
+if command -v tinymix >/dev/null 2>&1; then
+    tinymix "Earphone Volume" 9 2>/dev/null || true
+elif [ -x /data/local/tmp/tinymix ]; then
+    /data/local/tmp/tinymix "Earphone Volume" 9 2>/dev/null || true
+elif [ -x /system/bin/tinymix ]; then
+    /system/bin/tinymix "Earphone Volume" 9 2>/dev/null || true
+elif [ -x /vendor/bin/tinymix ]; then
+    /vendor/bin/tinymix "Earphone Volume" 9 2>/dev/null || true
+else
+    tinymix "Earphone Volume" 9 2>/dev/null || true
+fi
+
+

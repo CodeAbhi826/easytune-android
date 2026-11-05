@@ -18,6 +18,7 @@ class EasyTuneTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
+        EasyTuneService.start(this)
         val filter = IntentFilter(EasyTuneController.ACTION_STATE_CHANGED)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(stateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -36,6 +37,7 @@ class EasyTuneTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        EasyTuneService.start(this)
         val isEnabled = EasyTuneController.toggle(this)
         updateTileUI(isEnabled)
     }

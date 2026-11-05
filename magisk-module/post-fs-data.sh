@@ -63,14 +63,18 @@ patch_xml() {
 
     # If already patched in source, ensure copied to destination with proper permissions
     if grep -q "libeasytune_effect.so" "$SRC"; then
-        cp -f "$SRC" "$DEST"
+        if [ "$SRC" != "$DEST" ]; then
+            cp -f "$SRC" "$DEST" 2>/dev/null || true
+        fi
         chmod 0644 "$DEST"
         chcon u:object_r:vendor_configs_file:s0 "$DEST" 2>/dev/null
         return
     fi
 
     # Copy base configuration
-    cp -f "$SRC" "$DEST"
+    if [ "$SRC" != "$DEST" ]; then
+        cp -f "$SRC" "$DEST" 2>/dev/null || true
+    fi
 
     # Inject library definition
     if grep -q "<libraries>" "$DEST"; then
@@ -118,3 +122,72 @@ if [ -n "$BASE_XML" ]; then
             ;;
     esac
 fi
+
+# Find base mixer_gains.xml:
+# 1. Scans /data/adb/modules/* for any active module's mixer_gains.xml
+# 2. Skips easytune's own module directory and disabled/removed modules
+# 3. Falls back to stock /vendor/etc or /system/etc
+find_base_mixer_gains() {
+    for mod in /data/adb/modules/*; do
+        [ ! -d "$mod" ] && continue
+        case "$mod" in
+            *easytune*) continue ;;
+        esac
+        [ -f "$mod/disable" ] && continue
+        [ -f "$mod/remove" ] && continue
+
+        if [ -f "$mod/system/vendor/etc/mixer_gains.xml" ]; then
+            echo "$mod/system/vendor/etc/mixer_gains.xml"
+            return
+        elif [ -f "$mod/vendor/etc/mixer_gains.xml" ]; then
+            echo "$mod/vendor/etc/mixer_gains.xml"
+            return
+        elif [ -f "$mod/system/etc/mixer_gains.xml" ]; then
+            echo "$mod/system/etc/mixer_gains.xml"
+            return
+        fi
+    done
+
+    # Fallback to stock vendor/system files
+    if [ -f /vendor/etc/mixer_gains.xml ]; then
+        echo "/vendor/etc/mixer_gains.xml"
+    elif [ -f /system/vendor/etc/mixer_gains.xml ]; then
+        echo "/system/vendor/etc/mixer_gains.xml"
+    elif [ -f /system/etc/mixer_gains.xml ]; then
+        echo "/system/etc/mixer_gains.xml"
+    fi
+}
+
+# Patch mixer gains XML configuration file to enable top earpiece speaker on media playback
+patch_mixer_gains() {
+    local SRC="$1"
+    local DEST="$2"
+
+    [ -z "$SRC" ] || [ ! -f "$SRC" ] && return
+
+    if [ "$SRC" != "$DEST" ]; then
+        cp -f "$SRC" "$DEST" 2>/dev/null || true
+    fi
+
+    # Check if Earphone Volume is already configured inside <path name="gain-media-speaker">
+    local HAS_EP
+    HAS_EP=$(awk '/<path name="gain-media-speaker">/,/<\/path>/ { if ($0 ~ /<ctl name="Earphone Volume"/) print "1" }' "$DEST")
+
+    if [ "$HAS_EP" = "1" ]; then
+        # Ensure it has value="9"
+        sed -i '/<path name="gain-media-speaker">/,/<\/path>/s|<ctl name="Earphone Volume" value="[0-9]*"|    <ctl name="Earphone Volume" value="9"|' "$DEST"
+    elif grep -q '<path name="gain-media-speaker">' "$DEST"; then
+        # Inject Earphone Volume control inside gain-media-speaker path
+        sed -i '/<path name="gain-media-speaker">/a \        <ctl name="Earphone Volume" value="9" />' "$DEST"
+    fi
+
+    chmod 0644 "$DEST"
+    chcon u:object_r:vendor_configs_file:s0 "$DEST" 2>/dev/null
+}
+
+BASE_GAINS_XML=$(find_base_mixer_gains)
+
+if [ -n "$BASE_GAINS_XML" ]; then
+    patch_mixer_gains "$BASE_GAINS_XML" "$MODDIR/system/vendor/etc/mixer_gains.xml"
+fi
+

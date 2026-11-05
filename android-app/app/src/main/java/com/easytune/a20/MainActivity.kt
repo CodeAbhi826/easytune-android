@@ -41,6 +41,7 @@ class MainActivity : Activity() {
         window.statusBarColor = Color.parseColor("#0B0F17")
         window.navigationBarColor = Color.parseColor("#0B0F17")
 
+        EasyTuneService.start(this)
         buildUI()
         val initialEnabled = EasyTuneController.isEasyTuneEnabled(this)
         updateUI(initialEnabled)
@@ -48,6 +49,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        EasyTuneService.start(this)
         val filter = IntentFilter(EasyTuneController.ACTION_STATE_CHANGED)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(stateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
