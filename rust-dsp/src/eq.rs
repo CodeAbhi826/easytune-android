@@ -46,6 +46,8 @@ pub const GALAXY_A20_EQ_SPECS: [BandSpec; NUM_BANDS] = [
 pub struct GalaxyA20Eq {
     bands_l: [Biquad; NUM_BANDS],
     bands_r: [Biquad; NUM_BANDS],
+    extra_hp_l: Biquad,
+    extra_hp_r: Biquad,
 }
 
 impl GalaxyA20Eq {
@@ -65,13 +67,18 @@ impl GalaxyA20Eq {
             bands_r[i] = b;
         }
 
-        Self { bands_l, bands_r }
+        Self {
+            bands_l,
+            bands_r,
+            extra_hp_l: Biquad::highpass(fs, 130.0, 0.70710678),
+            extra_hp_r: Biquad::highpass(fs, 130.0, 0.70710678),
+        }
     }
 
     #[inline]
     pub fn process_sample(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let mut sl = l * EQ_PRE_TRIM;
-        let mut sr = r * EQ_PRE_TRIM;
+        let mut sl = self.extra_hp_l.process(l * EQ_PRE_TRIM);
+        let mut sr = self.extra_hp_r.process(r * EQ_PRE_TRIM);
         for i in 0..NUM_BANDS {
             sl = self.bands_l[i].process(sl);
             sr = self.bands_r[i].process(sr);
@@ -88,6 +95,8 @@ impl GalaxyA20Eq {
     }
 
     pub fn reset(&mut self) {
+        self.extra_hp_l.reset();
+        self.extra_hp_r.reset();
         for i in 0..NUM_BANDS {
             self.bands_l[i].reset();
             self.bands_r[i].reset();

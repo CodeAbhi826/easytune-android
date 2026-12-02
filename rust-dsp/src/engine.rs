@@ -141,6 +141,14 @@ impl EasyTuneEngine {
         self.xtc.process_block(&mut l[..n], &mut r[..n]);
         self.comp.process_block(&mut l[..n], &mut r[..n]);
         self.deesser.process_block(&mut l[..n], &mut r[..n]);
+
+        // Clean +3.0 dB One UI-style loudness makeup gain right before the 24-sample lookahead limiter
+        const MAKEUP_GAIN: f32 = 1.4125375; // 10^(3.0 / 20.0)
+        for i in 0..n {
+            l[i] *= MAKEUP_GAIN;
+            r[i] *= MAKEUP_GAIN;
+        }
+
         self.limiter.process_block(&mut l[..n], &mut r[..n]);
 
         // 3. Smooth equal-power bypass crossfade
