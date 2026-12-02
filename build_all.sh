@@ -140,40 +140,12 @@ chmod +x "${MAGISK_DIR}/post-fs-data.sh" "${MAGISK_DIR}/service.sh" "${MAGISK_DI
 
 cd "${MAGISK_DIR}"
 ZIP_NAME="EasyTune-Magisk.zip"
-ZIP_NAME_V2="EasyTune-GalaxyA20-Magisk.zip"
-rm -f "${OUTPUT_DIR}/${ZIP_NAME}" "${OUTPUT_DIR}/${ZIP_NAME_V2}"
+rm -f "${OUTPUT_DIR}/${ZIP_NAME}" "${OUTPUT_DIR}/EasyTune-GalaxyA20-Magisk.zip" "${OUTPUT_DIR}/EasyTune-Toggle.apk"
 zip -r9 "${OUTPUT_DIR}/${ZIP_NAME}" . -x "*.git*" -x "*.DS_Store"
-cp -f "${OUTPUT_DIR}/${ZIP_NAME}" "${OUTPUT_DIR}/${ZIP_NAME_V2}"
 
 echo "Generated Magisk Module: ${OUTPUT_DIR}/${ZIP_NAME}"
-echo "Generated Magisk Module: ${OUTPUT_DIR}/${ZIP_NAME_V2}"
-
-# 4. Build Android APK
-echo "-----------------------------------------------------"
-echo "Step 3/3: Building Minimalist 1-Button App & Tile APK..."
-echo "-----------------------------------------------------"
-
-cd "${ROOT_DIR}/android-app"
-if [ -f "./gradlew" ]; then
-    chmod +x ./gradlew
-    ./gradlew assembleDebug --no-daemon
-elif command -v gradle &>/dev/null; then
-    gradle assembleDebug --no-daemon
-else
-    echo "ERROR: Neither ./gradlew nor gradle binary found in system."
-    exit 1
-fi
-
-APK_SRC=$(find app/build/outputs/apk -name "*.apk" 2>/dev/null | head -n1 || true)
-if [ -z "${APK_SRC}" ] || [ ! -f "${APK_SRC}" ]; then
-    echo "ERROR: Android APK build failed to produce an output file."
-    exit 1
-fi
-
-cp -f "${APK_SRC}" "${OUTPUT_DIR}/EasyTune-Toggle.apk"
-echo "Generated Android App APK: ${OUTPUT_DIR}/EasyTune-Toggle.apk"
 
 echo "====================================================="
-echo "Build complete! Artifacts located in: ${OUTPUT_DIR}"
-ls -lh "${OUTPUT_DIR}"
+echo "Build complete! Artifact located in: ${OUTPUT_DIR}/${ZIP_NAME}"
+ls -lh "${OUTPUT_DIR}/${ZIP_NAME}"
 echo "====================================================="
