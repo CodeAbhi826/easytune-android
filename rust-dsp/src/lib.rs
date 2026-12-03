@@ -396,39 +396,10 @@ pub unsafe extern "C" fn effect_process(
         return EINVAL;
     }
 
-    // Triple-Path SELinux-Safe Toggle Synchronization:
-    // Check every 32 blocks (~160 ms @ 256 frames)
-    ctx.block_counter = ctx.block_counter.wrapping_add(1);
-    if ctx.block_counter % 32 == 0 {
-        let mut bypass_determined = false;
-
-        // Path 1: Bionic system property persist.sys.easytune.enable
-        if let Some(prop_bypass) = check_system_property_bypass() {
-            ctx.engine.set_bypass(prop_bypass);
-            bypass_determined = true;
-        }
-
-        // Path 2: SELinux-labeled bypass files (/data/misc/audioserver and /data/vendor/audio)
-        if !bypass_determined {
-            let flag_audioserver = is_file_bypass_active(b"/data/misc/audioserver/easytune.bypass\0".as_ptr() as *const _);
-            let flag_vendor_audio = is_file_bypass_active(b"/data/vendor/audio/easytune.bypass\0".as_ptr() as *const _);
-
-            if flag_audioserver || flag_vendor_audio {
-                ctx.engine.set_bypass(true);
-                GLOBAL_BYPASS.store(true, Ordering::Relaxed);
-            } else {
-                let bp = GLOBAL_BYPASS.load(Ordering::Relaxed) || !ctx.enabled;
-                ctx.engine.set_bypass(bp);
-            }
-        } else {
-            GLOBAL_BYPASS.store(ctx.engine.is_bypassed(), Ordering::Relaxed);
-        }
-    } else {
-        // Sync with GLOBAL_BYPASS across instances
-        let global_bp = GLOBAL_BYPASS.load(Ordering::Relaxed) || !ctx.enabled;
-        if ctx.engine.is_bypassed() != global_bp {
-            ctx.engine.set_bypass(global_bp);
-        }
+    // Sync with GLOBAL_BYPASS across instances (avoiding SELinux-denied property/file syscalls in audioserver)
+    let global_bp = GLOBAL_BYPASS.load(Ordering::Relaxed) || !ctx.enabled;
+    if ctx.engine.is_bypassed() != global_bp {
+        ctx.engine.set_bypass(global_bp);
     }
 
     let format = ctx.config.input_cfg.format;
