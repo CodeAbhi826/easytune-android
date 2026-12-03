@@ -484,7 +484,7 @@ fn test_aosp_library_abi_and_tag() {
         assert_eq!(desc.uuid, EASYTUNE_IMPL_UUID);
         assert_eq!(desc.type_uuid, FX_IID_EASYTUNE);
 
-        // 3. Flags must be valid POST_PROC + INSERT_FIRST (no HW_ACC_TUNNEL)
-        assert_eq!(desc.flags, EFFECT_FLAG_TYPE_POST_PROC | EFFECT_FLAG_INSERT_FIRST);
+        // 3. Flags must be valid INSERT + INSERT_FIRST (required by AudioFlinger Mixer routing)
+        assert_eq!(desc.flags, EFFECT_FLAG_TYPE_INSERT | EFFECT_FLAG_INSERT_FIRST);
     }
 }

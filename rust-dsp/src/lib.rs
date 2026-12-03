@@ -209,7 +209,7 @@ pub fn get_easytune_descriptor() -> EffectDescriptor {
         type_uuid: FX_IID_EASYTUNE,
         uuid: EASYTUNE_IMPL_UUID,
         api_version: 0x00020000, // EFFECT_CONTROL_API_VERSION = 2.0
-        flags: EFFECT_FLAG_TYPE_POST_PROC | EFFECT_FLAG_INSERT_FIRST, // Removed EFFECT_FLAG_HW_ACC_TUNNEL
+        flags: EFFECT_FLAG_TYPE_INSERT | EFFECT_FLAG_INSERT_FIRST, // conn. mode: insert (required for AudioFlinger Mixer routing)
         cpu_load: 3,     // ~3 MIPS
         memory_usage: 1, // ~64 KB
         name: make_fixed_str("EasyTune Galaxy A20 DSP Engine"),
