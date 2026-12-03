@@ -86,7 +86,7 @@ fn test_100_volume_slider_linearity_and_anti_harshness_cases() {
 
         // Verify peak gain staged properly (never blows up at high volume or crushes down)
         let max_val = l.iter().copied().fold(0.0f32, f32::max);
-        let expected_max_bound = (slider_gain * 0.45 * 1.5).min(0.95);
+        let expected_max_bound = (slider_gain * 0.45 * 1.85).min(0.95);
         assert!(
             max_val <= expected_max_bound + 0.05,
             "Harshness detected at vol {}%: got {} max expected {}",

@@ -142,8 +142,8 @@ impl EasyTuneEngine {
         self.comp.process_block(&mut l[..n], &mut r[..n]);
         self.deesser.process_block(&mut l[..n], &mut r[..n]);
 
-        // Clean +3.0 dB One UI-style loudness makeup gain right before the 24-sample lookahead limiter
-        const MAKEUP_GAIN: f32 = 1.4125375; // 10^(3.0 / 20.0)
+        // Clean +5.5 dB output loudness gain right before the 24-sample safety lookahead limiter
+        const MAKEUP_GAIN: f32 = 1.883649; // 10^(5.5 / 20.0)
         for i in 0..n {
             l[i] *= MAKEUP_GAIN;
             r[i] *= MAKEUP_GAIN;
