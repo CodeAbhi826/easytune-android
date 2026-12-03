@@ -331,47 +331,6 @@ pub fn decode_channel_count(channels_field: u32) -> usize {
     }
 }
 
-// Bionic system property getter
-#[cfg(target_os = "android")]
-extern "C" {
-    fn __system_property_get(name: *const libc::c_char, value: *mut libc::c_char) -> libc::c_int;
-}
-
-unsafe fn check_system_property_bypass() -> Option<bool> {
-    if IGNORE_SYSTEM_PROPERTIES.load(Ordering::Relaxed) {
-        return None;
-    }
-    #[cfg(target_os = "android")]
-    {
-        let mut buf = [0 as libc::c_char; 92]; // PROP_VALUE_MAX = 92
-        let key = b"persist.sys.easytune.enable\0";
-        let len = __system_property_get(key.as_ptr() as *const libc::c_char, buf.as_mut_ptr());
-        if len > 0 {
-            let val = buf[0] as u8;
-            if val == b'0' {
-                return Some(true); // bypassed
-            } else if val == b'1' {
-                return Some(false); // active
-            }
-        }
-    }
-    None
-}
-
-unsafe fn is_file_bypass_active(path: *const libc::c_char) -> bool {
-    let fd = libc::open(path, libc::O_RDONLY);
-    if fd < 0 {
-        return false;
-    }
-    let mut byte: u8 = 0;
-    let n = libc::read(fd, &mut byte as *mut u8 as *mut libc::c_void, 1);
-    libc::close(fd);
-    if n <= 0 {
-        return true; // Empty file existence defaults to bypass
-    }
-    byte != b'0' // '0' means active (not bypassed); '1' or others mean bypass
-}
-
 // Effect Interface Callbacks
 pub unsafe extern "C" fn effect_process(
     self_handle: EffectHandle,
