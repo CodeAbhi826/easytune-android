@@ -191,3 +191,28 @@ if [ -n "$BASE_GAINS_XML" ]; then
     patch_mixer_gains "$BASE_GAINS_XML" "$MODDIR/system/vendor/etc/mixer_gains.xml"
 fi
 
+# Mirror patched files into KernelSU meta-overlayfs content dir if present
+MOD_ID="${MODDIR##*/}"
+META_MNT="/data/adb/metamodule/mnt"
+if [ -d "$META_MNT" ]; then
+    mkdir -p "$META_MNT/$MOD_ID/vendor/etc" "$META_MNT/$MOD_ID/system/vendor/etc"
+    if [ -f "$MODDIR/system/vendor/etc/audio_effects.xml" ]; then
+        cp -f "$MODDIR/system/vendor/etc/audio_effects.xml" "$META_MNT/$MOD_ID/vendor/etc/audio_effects.xml"
+        cp -f "$MODDIR/system/vendor/etc/audio_effects.xml" "$META_MNT/$MOD_ID/system/vendor/etc/audio_effects.xml"
+        chmod 0644 "$META_MNT/$MOD_ID/vendor/etc/audio_effects.xml" "$META_MNT/$MOD_ID/system/vendor/etc/audio_effects.xml"
+        chcon u:object_r:vendor_configs_file:s0 "$META_MNT/$MOD_ID/vendor/etc/audio_effects.xml" "$META_MNT/$MOD_ID/system/vendor/etc/audio_effects.xml" 2>/dev/null
+    fi
+    if [ -f "$MODDIR/system/vendor/etc/audio_effects_sec.xml" ]; then
+        cp -f "$MODDIR/system/vendor/etc/audio_effects_sec.xml" "$META_MNT/$MOD_ID/vendor/etc/audio_effects_sec.xml"
+        cp -f "$MODDIR/system/vendor/etc/audio_effects_sec.xml" "$META_MNT/$MOD_ID/system/vendor/etc/audio_effects_sec.xml"
+        chmod 0644 "$META_MNT/$MOD_ID/vendor/etc/audio_effects_sec.xml" "$META_MNT/$MOD_ID/system/vendor/etc/audio_effects_sec.xml"
+        chcon u:object_r:vendor_configs_file:s0 "$META_MNT/$MOD_ID/vendor/etc/audio_effects_sec.xml" "$META_MNT/$MOD_ID/system/vendor/etc/audio_effects_sec.xml" 2>/dev/null
+    fi
+    if [ -f "$MODDIR/system/vendor/etc/mixer_gains.xml" ]; then
+        cp -f "$MODDIR/system/vendor/etc/mixer_gains.xml" "$META_MNT/$MOD_ID/vendor/etc/mixer_gains.xml"
+        cp -f "$MODDIR/system/vendor/etc/mixer_gains.xml" "$META_MNT/$MOD_ID/system/vendor/etc/mixer_gains.xml"
+        chmod 0644 "$META_MNT/$MOD_ID/vendor/etc/mixer_gains.xml" "$META_MNT/$MOD_ID/system/vendor/etc/mixer_gains.xml"
+        chcon u:object_r:vendor_configs_file:s0 "$META_MNT/$MOD_ID/vendor/etc/mixer_gains.xml" "$META_MNT/$MOD_ID/system/vendor/etc/mixer_gains.xml" 2>/dev/null
+    fi
+fi
+
